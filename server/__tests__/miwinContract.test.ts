@@ -12,7 +12,8 @@ import {
   isPrefixedTicketCode,
   generateSecureFourDigitPin,
   safeTimingEqual,
-  normalizeClientIp
+  normalizeClientIp,
+  buildGuestAppLinkPayload
 } from '../shared/orderHelpers.ts';
 import { BoundedTtlCache } from '../shared/ttlCache.ts';
 
@@ -144,6 +145,27 @@ test('Security Helpers: PIN redaction, IDOR ticket filter, CSPRNG PIN, and timin
   assert.equal(normalizeClientIp('[2001:db8::1]:443'), '2001:db8::1');
   assert.equal(normalizeClientIp('2001:db8::1'), '2001:db8::1');
   assert.equal(normalizeClientIp(''), '');
+
+  assert.deepEqual(buildGuestAppLinkPayload(), {
+    success: true,
+    enabled: true,
+    modo: 'invitado',
+    link: 'https://enruta.win.pe/w/r7k4m9x2q5'
+  });
+
+  assert.deepEqual(buildGuestAppLinkPayload('https://enruta.win.pe/', 'w/custom99', 'true'), {
+    success: true,
+    enabled: true,
+    modo: 'invitado',
+    link: 'https://enruta.win.pe/w/custom99'
+  });
+
+  assert.deepEqual(buildGuestAppLinkPayload('https://enruta.win.pe', '/w/r7k4m9x2q5', 'false'), {
+    success: true,
+    enabled: false,
+    modo: 'invitado',
+    link: null
+  });
 });
 
 test('BoundedTtlCache: enforces maxEntries eviction and TTL expiration', async () => {

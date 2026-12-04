@@ -25,6 +25,28 @@ export function isPrefixedTicketCode(token?: string | null): boolean {
   return /^[A-Za-z]{2,10}-\d+$/.test(String(token || '').trim());
 }
 
+export const DEFAULT_GUEST_APP_ROUTE_PATH = '/w/r7k4m9x2q5';
+
+export function buildGuestAppLinkPayload(
+  publicAppUrl?: string | null,
+  guestRoutePath?: string | null,
+  enabledFlag?: string | null
+) {
+  const baseUrl = String(publicAppUrl || 'https://enruta.win.pe')
+    .trim()
+    .replace(/\/+$/, '');
+  const rawPath = String(guestRoutePath || DEFAULT_GUEST_APP_ROUTE_PATH).trim();
+  const normalizedPath = rawPath.startsWith('/') ? rawPath : `/${rawPath}`;
+  const enabled = String(enabledFlag ?? 'true').trim().toLowerCase() !== 'false';
+
+  return {
+    success: true,
+    enabled,
+    modo: 'invitado' as const,
+    link: enabled ? `${baseUrl}${normalizedPath}` : null
+  };
+}
+
 export function normalizeClientIp(rawIp?: string | null): string {
   const trimmed = String(rawIp || '').trim();
   if (!trimmed) return '';

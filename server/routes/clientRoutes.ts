@@ -18,7 +18,8 @@ import {
   safeTimingEqual,
   shouldExposePinToClient,
   isPrefixedTicketCode,
-  normalizeClientIp
+  normalizeClientIp,
+  buildGuestAppLinkPayload
 } from '../shared/orderHelpers.ts';
 
 const router = Router();
@@ -847,7 +848,7 @@ const ipWhitelistMiddleware = (req: express.Request, res: express.Response, next
 
   // Usar req.ip resuelto de forma segura con app.set('trust proxy', 1) en lugar de X-Forwarded-For crudo
   const rawIp = req.ip || req.socket.remoteAddress || '';
-  const clientIp = rawIp.replace(/^::ffff:/, '');
+  const clientIp = normalizeClientIp(rawIp);
 
   const isAllowed = WIN_ALLOWED_IPS.includes(clientIp) || clientIp === '127.0.0.1' || clientIp === '::1';
 
@@ -905,6 +906,23 @@ const authFollowMiwin = (req: express.Request, res: express.Response, next: expr
 };
 
 const PUBLIC_APP_URL = (process.env.PUBLIC_APP_URL || 'https://enruta.win.pe').replace(/\/+$/, '');
+
+// Endpoint FollowMiWIN (Modo Invitado): Entrega el enlace enmascarado del WebView sin requerir DNI ni tocar BD
+router.get(
+  ['/followmiwin/invitado-link', '/v1/followmiwin/invitado-link'],
+  followmiwinLimiter,
+  ipWhitelistMiddleware,
+  authFollowMiwin,
+  (_req, res) => {
+    return res.json(
+      buildGuestAppLinkPayload(
+        PUBLIC_APP_URL,
+        process.env.GUEST_APP_ROUTE_PATH,
+        process.env.GUEST_APP_ENABLED
+      )
+    );
+  }
+);
 
 // Endpoint FollowMiWIN: Consulta por documento para integraciones de otras áreas
 router.get(
