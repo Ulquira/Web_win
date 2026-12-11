@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef } from "react";
 import { useNavigate } from "react-router-dom";
 import { motion, AnimatePresence } from "framer-motion";
-import { ChevronLeft, ChevronDown, AlertCircle, Loader2, Check } from "lucide-react";
+import { ChevronDown, AlertCircle, Loader2, Check } from "lucide-react";
 import { API_BASE_URL } from "@/lib/apiUrl";
 import { trackEvent } from "@/lib/firebaseConfig";
 
@@ -258,25 +258,10 @@ export default function InvitadoInstalacion() {
 
   return (
     <div className="min-h-[100dvh] w-full bg-white flex flex-col font-sans text-[#0F0908]">
-      {/* Header */}
-      <header className="w-full max-w-md mx-auto px-4 pt-4 pb-3 flex items-center relative shrink-0">
-        <button
-          type="button"
-          onClick={() => navigate(-1)}
-          className="p-1.5 -ml-1.5 text-[#FF5A0A] hover:bg-orange-50 rounded-full transition-colors cursor-pointer"
-          aria-label="Volver"
-        >
-          <ChevronLeft className="w-6 h-6 stroke-[2.2]" />
-        </button>
-        <h1 className="flex-1 text-center text-[15px] font-semibold text-[#FF5A0A] pr-8">
-          Seguir mi instalación
-        </h1>
-      </header>
-
       {/* Main Content */}
       <form
         onSubmit={handleSubmit}
-        className="flex-1 w-full max-w-md mx-auto px-6 pt-5 pb-8 flex flex-col justify-between"
+        className="flex-1 w-full max-w-md mx-auto px-6 pt-6 pb-8 flex flex-col justify-between"
       >
         <div>
           <h2 className="text-[24px] font-bold text-[#0F0908] leading-[1.22] tracking-tight mb-3">
