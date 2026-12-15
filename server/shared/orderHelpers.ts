@@ -75,7 +75,8 @@ export function buildGuestAppLinkPayload(
   publicAppUrl?: string | null,
   guestRoutePath?: string | null,
   enabledFlag?: string | null,
-  deviceQuery?: Record<string, any> | null
+  deviceSource?: Record<string, any> | null,
+  deviceHeaders?: Record<string, any> | null
 ) {
   const baseUrl = String(publicAppUrl || 'https://enruta.win.pe')
     .trim()
@@ -87,8 +88,11 @@ export function buildGuestAppLinkPayload(
   let fullLink: string | null = null;
   if (enabled) {
     fullLink = `${baseUrl}${normalizedPath}`;
-    if (deviceQuery && typeof deviceQuery === 'object') {
-      const device = extractGuestDeviceMetadata(deviceQuery);
+    if (
+      (deviceSource && typeof deviceSource === 'object') ||
+      (deviceHeaders && typeof deviceHeaders === 'object')
+    ) {
+      const device = extractGuestDeviceMetadata(deviceSource, deviceHeaders);
       const params = new URLSearchParams();
       if (device.idDispositivo) params.set('id_dispositivo', device.idDispositivo);
       if (device.sistemaOperativo) params.set('so', device.sistemaOperativo);

@@ -183,6 +183,22 @@ test('Security Helpers: PIN redaction, IDOR ticket filter, CSPRNG PIN, and timin
   );
 
   assert.deepEqual(
+    buildGuestAppLinkPayload(
+      'https://enruta.win.pe',
+      '/w/r7k4m9x2q5',
+      'true',
+      { deviceId: 'POST-JSON-77', model: 'iPhone 16' },
+      { 'x-device-os': 'iOS 18.2' }
+    ),
+    {
+      success: true,
+      enabled: true,
+      modo: 'invitado',
+      link: 'https://enruta.win.pe/w/r7k4m9x2q5?id_dispositivo=POST-JSON-77&so=iOS+18.2&modelo=iPhone+16'
+    }
+  );
+
+  assert.deepEqual(
     extractGuestDeviceMetadata(
       { device_id: '  ABC-99 ', os: 'iOS 18.1' },
       { 'x-device-model': 'iPhone 16 Pro' }

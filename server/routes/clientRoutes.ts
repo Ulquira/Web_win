@@ -992,22 +992,37 @@ const authFollowMiwin = (req: express.Request, res: express.Response, next: expr
 
 const PUBLIC_APP_URL = (process.env.PUBLIC_APP_URL || 'https://enruta.win.pe').replace(/\/+$/, '');
 
-// Endpoint FollowMiWIN (Modo Invitado): Entrega el enlace enmascarado del WebView sin requerir DNI ni tocar BD
+// Endpoint FollowMiWIN (Modo Invitado): Entrega el enlace enmascarado del WebView aceptando GET (query) o POST (JSON body)
+const handleFollowMiwinInvitadoLink: express.RequestHandler = (req, res) => {
+  const bodyObj =
+    req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : {};
+  const mergedDeviceSource = { ...(req.query as Record<string, any>), ...bodyObj };
+
+  return res.json(
+    buildGuestAppLinkPayload(
+      PUBLIC_APP_URL,
+      process.env.GUEST_APP_ROUTE_PATH,
+      process.env.GUEST_APP_ENABLED,
+      mergedDeviceSource,
+      req.headers as Record<string, any>
+    )
+  );
+};
+
 router.get(
   ['/followmiwin/invitado-link', '/v1/followmiwin/invitado-link'],
   followmiwinLimiter,
   ipWhitelistMiddleware,
   authFollowMiwin,
-  (req, res) => {
-    return res.json(
-      buildGuestAppLinkPayload(
-        PUBLIC_APP_URL,
-        process.env.GUEST_APP_ROUTE_PATH,
-        process.env.GUEST_APP_ENABLED,
-        req.query as Record<string, any>
-      )
-    );
-  }
+  handleFollowMiwinInvitadoLink
+);
+
+router.post(
+  ['/followmiwin/invitado-link', '/v1/followmiwin/invitado-link'],
+  followmiwinLimiter,
+  ipWhitelistMiddleware,
+  authFollowMiwin,
+  handleFollowMiwinInvitadoLink
 );
 
 // Endpoint FollowMiWIN: Consulta por documento para integraciones de otras áreas
