@@ -16,6 +16,7 @@ import {
   setTrackingOrigen,
   getTrackingOrigen,
   getTrackingVisitId,
+  getTrackingDeviceMetadata,
   isGuestValidatedToken
 } from "@/lib/trackingSession";
 import { SinVisitaScreen } from "@/components/SinVisitaScreen";
@@ -162,7 +163,8 @@ const Seguimiento = ({ customToken, renderServiceSelector }: SeguimientoProps = 
        detalles: {
          duracion_segundos: durationSeconds,
          visit_id: getTrackingVisitId()
-       }
+       },
+       ...(isGuestValidatedToken(token) ? { dispositivo: getTrackingDeviceMetadata() } : {})
      });
 
      // El uso de fetch con keepalive es el estándar moderno y 100% confiable

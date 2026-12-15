@@ -7,6 +7,7 @@ import { trackEvent } from "@/lib/firebaseConfig";
 import {
   registerLinkOpen,
   getTrackingVisitId,
+  getTrackingDeviceMetadata,
   markGuestValidatedToken
 } from "@/lib/trackingSession";
 
@@ -215,6 +216,7 @@ export default function InvitadoInstalacion() {
           pin: codigo,
           visitId: getTrackingVisitId(),
           ruta: window.location.pathname,
+          dispositivo: getTrackingDeviceMetadata(),
         }),
       });
 

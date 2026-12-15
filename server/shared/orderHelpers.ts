@@ -27,10 +27,55 @@ export function isPrefixedTicketCode(token?: string | null): boolean {
 
 export const DEFAULT_GUEST_APP_ROUTE_PATH = '/w/r7k4m9x2q5';
 
+export interface GuestDeviceMetadata {
+  idDispositivo: string | null;
+  sistemaOperativo: string | null;
+  modelo: string | null;
+}
+
+function sanitizeDeviceText(raw: unknown, maxLen: number): string | null {
+  if (raw === null || raw === undefined || typeof raw === 'object') return null;
+  const cleaned = String(raw).replace(/[\r\n\t]+/g, ' ').trim().slice(0, maxLen);
+  return cleaned.length > 0 ? cleaned : null;
+}
+
+export function extractGuestDeviceMetadata(
+  source?: Record<string, any> | null,
+  headers?: Record<string, any> | null
+): GuestDeviceMetadata {
+  const src = source && typeof source === 'object' ? source : {};
+  const hdr = headers && typeof headers === 'object' ? headers : {};
+
+  const idDispositivo =
+    sanitizeDeviceText(
+      src.idDispositivo ?? src.id_dispositivo ?? src.deviceId ?? src.device_id ?? hdr['x-device-id'],
+      120
+    ) || null;
+
+  const sistemaOperativo =
+    sanitizeDeviceText(
+      src.sistemaOperativo ??
+        src.sistema_operativo ??
+        src.so ??
+        src.os ??
+        hdr['x-device-os'],
+      100
+    ) || null;
+
+  const modelo =
+    sanitizeDeviceText(
+      src.modelo ?? src.model ?? src.deviceModel ?? src.device_model ?? hdr['x-device-model'],
+      120
+    ) || null;
+
+  return { idDispositivo, sistemaOperativo, modelo };
+}
+
 export function buildGuestAppLinkPayload(
   publicAppUrl?: string | null,
   guestRoutePath?: string | null,
-  enabledFlag?: string | null
+  enabledFlag?: string | null,
+  deviceQuery?: Record<string, any> | null
 ) {
   const baseUrl = String(publicAppUrl || 'https://enruta.win.pe')
     .trim()
@@ -39,11 +84,27 @@ export function buildGuestAppLinkPayload(
   const normalizedPath = rawPath.startsWith('/') ? rawPath : `/${rawPath}`;
   const enabled = String(enabledFlag ?? 'true').trim().toLowerCase() !== 'false';
 
+  let fullLink: string | null = null;
+  if (enabled) {
+    fullLink = `${baseUrl}${normalizedPath}`;
+    if (deviceQuery && typeof deviceQuery === 'object') {
+      const device = extractGuestDeviceMetadata(deviceQuery);
+      const params = new URLSearchParams();
+      if (device.idDispositivo) params.set('id_dispositivo', device.idDispositivo);
+      if (device.sistemaOperativo) params.set('so', device.sistemaOperativo);
+      if (device.modelo) params.set('modelo', device.modelo);
+      const qs = params.toString();
+      if (qs) {
+        fullLink = `${fullLink}${fullLink.includes('?') ? '&' : '?'}${qs}`;
+      }
+    }
+  }
+
   return {
     success: true,
     enabled,
     modo: 'invitado' as const,
-    link: enabled ? `${baseUrl}${normalizedPath}` : null
+    link: fullLink
   };
 }
 

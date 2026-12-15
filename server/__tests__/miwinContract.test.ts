@@ -13,7 +13,8 @@ import {
   generateSecureFourDigitPin,
   safeTimingEqual,
   normalizeClientIp,
-  buildGuestAppLinkPayload
+  buildGuestAppLinkPayload,
+  extractGuestDeviceMetadata
 } from '../shared/orderHelpers.ts';
 import { BoundedTtlCache } from '../shared/ttlCache.ts';
 
@@ -166,6 +167,32 @@ test('Security Helpers: PIN redaction, IDOR ticket filter, CSPRNG PIN, and timin
     modo: 'invitado',
     link: null
   });
+
+  assert.deepEqual(
+    buildGuestAppLinkPayload('https://enruta.win.pe', '/w/r7k4m9x2q5', 'true', {
+      id_dispositivo: 'DEV-001',
+      sistema_operativo: 'Android 15',
+      modelo: 'Galaxy S24'
+    }),
+    {
+      success: true,
+      enabled: true,
+      modo: 'invitado',
+      link: 'https://enruta.win.pe/w/r7k4m9x2q5?id_dispositivo=DEV-001&so=Android+15&modelo=Galaxy+S24'
+    }
+  );
+
+  assert.deepEqual(
+    extractGuestDeviceMetadata(
+      { device_id: '  ABC-99 ', os: 'iOS 18.1' },
+      { 'x-device-model': 'iPhone 16 Pro' }
+    ),
+    {
+      idDispositivo: 'ABC-99',
+      sistemaOperativo: 'iOS 18.1',
+      modelo: 'iPhone 16 Pro'
+    }
+  );
 });
 
 test('BoundedTtlCache: enforces maxEntries eviction and TTL expiration', async () => {

@@ -19,7 +19,8 @@ import {
   shouldExposePinToClient,
   isPrefixedTicketCode,
   normalizeClientIp,
-  buildGuestAppLinkPayload
+  buildGuestAppLinkPayload,
+  extractGuestDeviceMetadata
 } from '../shared/orderHelpers.ts';
 
 const router = Router();
@@ -424,6 +425,8 @@ async function insertTrackingLog(entry: {
   ip_address: string;
   detalles?: Record<string, any> | string | null;
   sistema_operativo: string;
+  id_dispositivo?: string | null;
+  modelo?: string | null;
   limaTime?: string;
 }): Promise<number | null> {
   const ts = entry.limaTime || getLimaDateTime();
@@ -443,8 +446,8 @@ async function insertTrackingLog(entry: {
       : JSON.stringify(entry.detalles);
 
   const insertSQL = `
-    INSERT INTO LOGS_TRAKING (OrdenId, token, codisegui, zona, producto, origen, evento, ip_address, detalles, sistema_operativo, timestamp, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO LOGS_TRAKING (OrdenId, token, codisegui, zona, producto, origen, evento, ip_address, detalles, sistema_operativo, id_dispositivo, modelo, timestamp, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `;
 
   const [result]: any = await pool.query(insertSQL, [
@@ -458,6 +461,8 @@ async function insertTrackingLog(entry: {
     entry.ip_address,
     detallesStr,
     entry.sistema_operativo,
+    entry.id_dispositivo || null,
+    entry.modelo || null,
     ts,
     ts
   ]);
@@ -473,6 +478,8 @@ async function insertTrackingLog(entry: {
     ip_address: entry.ip_address,
     detalles: detallesStr,
     sistema_operativo: entry.sistema_operativo,
+    id_dispositivo: entry.id_dispositivo || null,
+    modelo: entry.modelo || null,
     timestamp: ts,
     created_at: ts
   });
@@ -497,12 +504,16 @@ router.post('/log', writeLimiter, async (req, res) => {
     return res.status(400).json({ success: false, message: 'Datos inválidos', errors: parseResult.error.format() });
   }
 
-  const { token, origen, miwinToken, evento, detalles } = parseResult.data;
+  const { token, origen, miwinToken, evento, detalles, dispositivo } = parseResult.data;
   const resolvedOrigen: TrackingOrigen = origen || 'seguimiento';
 
   const ip_address = getClientIp(req);
   const userAgentHeader = String(req.headers['user-agent'] || '');
   const { navegador, sistema_operativo } = parseUserAgent(userAgentHeader);
+  const devMeta = dispositivo
+    ? extractGuestDeviceMetadata(dispositivo, req.headers)
+    : extractGuestDeviceMetadata(null, req.headers);
+  const resolvedSistemaOperativo = devMeta.sistemaOperativo || sistema_operativo;
   const limaTime = getLimaDateTime();
 
   try {
@@ -540,7 +551,9 @@ router.post('/log', writeLimiter, async (req, res) => {
           evento: 'primera_visita',
           ip_address,
           detalles: enrichedDetalles,
-          sistema_operativo,
+          sistema_operativo: resolvedSistemaOperativo,
+          id_dispositivo: devMeta.idDispositivo,
+          modelo: devMeta.modelo,
           limaTime
         });
       }
@@ -556,7 +569,9 @@ router.post('/log', writeLimiter, async (req, res) => {
       evento,
       ip_address,
       detalles: enrichedDetalles,
-      sistema_operativo,
+      sistema_operativo: resolvedSistemaOperativo,
+      id_dispositivo: devMeta.idDispositivo,
+      modelo: devMeta.modelo,
       limaTime
     });
 
@@ -983,12 +998,13 @@ router.get(
   followmiwinLimiter,
   ipWhitelistMiddleware,
   authFollowMiwin,
-  (_req, res) => {
+  (req, res) => {
     return res.json(
       buildGuestAppLinkPayload(
         PUBLIC_APP_URL,
         process.env.GUEST_APP_ROUTE_PATH,
-        process.env.GUEST_APP_ENABLED
+        process.env.GUEST_APP_ENABLED,
+        req.query as Record<string, any>
       )
     );
   }
@@ -1198,7 +1214,8 @@ const guestDocCheckSchema = z.object({
 });
 
 const guestValidateSchema = guestDocCheckSchema.extend({
-  pin: z.string().regex(/^\d{4}$/, 'El código debe tener 4 dígitos')
+  pin: z.string().regex(/^\d{4}$/, 'El código debe tener 4 dígitos'),
+  dispositivo: z.any().optional()
 });
 
 const guestDocTypedLogDedupeCache = new BoundedTtlCache<boolean>(5000);
@@ -1587,20 +1604,42 @@ router.post('/invitado/validar', guestValidateLimiter, async (req, res) => {
     });
   }
 
-  const { tipoDocumento, pin, visitId, ruta } = parsed.data;
+  const { tipoDocumento, pin, visitId, ruta, dispositivo } = parsed.data;
   const cleanDoc = parsed.data.documento.trim().replace(/[^0-9a-zA-Z]/g, '').toUpperCase();
 
+  const clientIp = getClientIp(req);
+  const userAgentHeader = String(req.headers['user-agent'] || '');
+  const { navegador, sistema_operativo } = parseUserAgent(userAgentHeader);
+  const devMeta = extractGuestDeviceMetadata(dispositivo, req.headers);
+  const resolvedSistemaOperativo = devMeta.sistemaOperativo || sistema_operativo;
+
   if (!isValidGuestDocFormat(tipoDocumento, cleanDoc)) {
+    insertTrackingLog({
+      token: visitId || `doc_${cleanDoc || 'invalid'}`,
+      origen: 'invitado',
+      evento: 'invitado_intento_login',
+      ip_address: clientIp,
+      sistema_operativo: resolvedSistemaOperativo,
+      id_dispositivo: devMeta.idDispositivo,
+      modelo: devMeta.modelo,
+      detalles: {
+        tipo_documento: tipoDocumento,
+        documento: cleanDoc,
+        resultado: 'DOCUMENTO_SIN_ORDEN',
+        codigo_error: 'DOCUMENT_NOT_FOUND',
+        intento_nro: 1,
+        visit_id: visitId || null,
+        ruta: ruta || null,
+        navegador
+      }
+    }).catch((err) => console.error('Error registrando formato documento invalido:', err));
+
     return res.status(400).json({
       success: false,
       code: 'DOCUMENT_NOT_FOUND',
       message: 'El número de documento ingresado no es válido.'
     });
   }
-
-  const clientIp = getClientIp(req);
-  const userAgentHeader = String(req.headers['user-agent'] || '');
-  const { navegador, sistema_operativo } = parseUserAgent(userAgentHeader);
 
   const attemptKey = `guest_fail_${clientIp}_${cleanDoc}`;
   const currentFailures = guestPinAttemptsCache.get(attemptKey) || 0;
@@ -1610,7 +1649,9 @@ router.post('/invitado/validar', guestValidateLimiter, async (req, res) => {
       origen: 'invitado',
       evento: 'invitado_intento_login',
       ip_address: clientIp,
-      sistema_operativo,
+      sistema_operativo: resolvedSistemaOperativo,
+      id_dispositivo: devMeta.idDispositivo,
+      modelo: devMeta.modelo,
       detalles: {
         tipo_documento: tipoDocumento,
         documento: cleanDoc,
@@ -1640,7 +1681,9 @@ router.post('/invitado/validar', guestValidateLimiter, async (req, res) => {
         origen: 'invitado',
         evento: 'invitado_intento_login',
         ip_address: clientIp,
-        sistema_operativo,
+        sistema_operativo: resolvedSistemaOperativo,
+        id_dispositivo: devMeta.idDispositivo,
+        modelo: devMeta.modelo,
         detalles: {
           tipo_documento: tipoDocumento,
           documento: cleanDoc,
@@ -1680,7 +1723,9 @@ router.post('/invitado/validar', guestValidateLimiter, async (req, res) => {
         origen: 'invitado',
         evento: 'invitado_intento_login',
         ip_address: clientIp,
-        sistema_operativo,
+        sistema_operativo: resolvedSistemaOperativo,
+        id_dispositivo: devMeta.idDispositivo,
+        modelo: devMeta.modelo,
         detalles: {
           tipo_documento: tipoDocumento,
           documento: cleanDoc,
@@ -1713,7 +1758,9 @@ router.post('/invitado/validar', guestValidateLimiter, async (req, res) => {
       origen: 'invitado',
       evento: 'invitado_intento_login',
       ip_address: clientIp,
-      sistema_operativo,
+      sistema_operativo: resolvedSistemaOperativo,
+      id_dispositivo: devMeta.idDispositivo,
+      modelo: devMeta.modelo,
       detalles: {
         tipo_documento: tipoDocumento,
         documento: cleanDoc,

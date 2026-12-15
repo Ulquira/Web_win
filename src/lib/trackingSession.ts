@@ -2,11 +2,25 @@ import { API_BASE_URL } from './apiUrl';
 
 export type TrackingOrigen = 'seguimiento' | 'app' | 'invitado';
 
+export interface TrackingDeviceMetadata {
+  idDispositivo: string | null;
+  sistemaOperativo: string | null;
+  modelo: string | null;
+}
+
 const ORIGEN_STORAGE_KEY = 'win_tracking_origen';
 const VISIT_ID_STORAGE_KEY = 'win_tracking_visit_id';
 const ENTRY_PATH_STORAGE_KEY = 'win_tracking_entry_path';
 const VALIDATED_GUEST_TOKEN_KEY = 'win_validated_guest_token';
 const OPENED_LOG_PREFIX = 'win_link_opened_';
+
+const DEVICE_ID_STORAGE_KEY = 'win_device_id';
+const DEVICE_OS_STORAGE_KEY = 'win_device_os';
+const DEVICE_MODEL_STORAGE_KEY = 'win_device_model';
+
+const DEVICE_ID_PARAM_KEYS = ['id_dispositivo', 'device_id', 'deviceId', 'idDispositivo'];
+const DEVICE_OS_PARAM_KEYS = ['sistema_operativo', 'so', 'os', 'sistemaOperativo'];
+const DEVICE_MODEL_PARAM_KEYS = ['modelo', 'model', 'device_model', 'deviceModel'];
 
 function safeSessionGet(key: string): string | null {
   if (typeof window === 'undefined') return null;
@@ -24,6 +38,79 @@ function safeSessionSet(key: string, value: string): void {
   } catch {
     // Ignore storage restrictions in private WebViews
   }
+}
+
+function cleanDeviceValue(raw: unknown, maxLen = 120): string | null {
+  if (raw === null || raw === undefined) return null;
+  const cleaned = String(raw).replace(/[\r\n\t]+/g, ' ').trim().slice(0, maxLen);
+  return cleaned.length > 0 ? cleaned : null;
+}
+
+export function captureDeviceMetadataFromEnvironment(): TrackingDeviceMetadata {
+  if (typeof window === 'undefined') {
+    return { idDispositivo: null, sistemaOperativo: null, modelo: null };
+  }
+
+  try {
+    const url = new URL(window.location.href);
+    let mutatedUrl = false;
+
+    const pickFromSearch = (keys: string[]): string | null => {
+      for (const k of keys) {
+        const val = cleanDeviceValue(url.searchParams.get(k));
+        if (val) return val;
+      }
+      return null;
+    };
+
+    const urlDevId = pickFromSearch(DEVICE_ID_PARAM_KEYS);
+    const urlOs = pickFromSearch(DEVICE_OS_PARAM_KEYS,);
+    const urlModel = pickFromSearch(DEVICE_MODEL_PARAM_KEYS);
+
+    for (const k of [...DEVICE_ID_PARAM_KEYS, ...DEVICE_OS_PARAM_KEYS, ...DEVICE_MODEL_PARAM_KEYS]) {
+      if (url.searchParams.has(k)) {
+        url.searchParams.delete(k);
+        mutatedUrl = true;
+      }
+    }
+
+    if (urlDevId) safeSessionSet(DEVICE_ID_STORAGE_KEY, urlDevId);
+    if (urlOs) safeSessionSet(DEVICE_OS_STORAGE_KEY, urlOs);
+    if (urlModel) safeSessionSet(DEVICE_MODEL_STORAGE_KEY, urlModel);
+
+    // Optional JS bridge fallback if injected by native mobile WebView
+    const bridge = (window as any).WinAppDevice || (window as any).__WIN_DEVICE__;
+    if (bridge && typeof bridge === 'object') {
+      const bridgeId = cleanDeviceValue(bridge.id_dispositivo ?? bridge.device_id ?? bridge.deviceId);
+      const bridgeOs = cleanDeviceValue(bridge.sistema_operativo ?? bridge.so ?? bridge.os);
+      const bridgeModel = cleanDeviceValue(bridge.modelo ?? bridge.model);
+      if (bridgeId && !safeSessionGet(DEVICE_ID_STORAGE_KEY)) safeSessionSet(DEVICE_ID_STORAGE_KEY, bridgeId);
+      if (bridgeOs && !safeSessionGet(DEVICE_OS_STORAGE_KEY)) safeSessionSet(DEVICE_OS_STORAGE_KEY, bridgeOs);
+      if (bridgeModel && !safeSessionGet(DEVICE_MODEL_STORAGE_KEY)) safeSessionSet(DEVICE_MODEL_STORAGE_KEY, bridgeModel);
+    }
+
+    if (mutatedUrl && typeof window.history?.replaceState === 'function') {
+      const nextUrl = `${url.pathname}${url.search}${url.hash}`;
+      window.history.replaceState(window.history.state, '', nextUrl);
+    }
+  } catch {
+    // Ignore malformed URL or restricted history access
+  }
+
+  return getTrackingDeviceMetadata();
+}
+
+export function getTrackingDeviceMetadata(): TrackingDeviceMetadata {
+  return {
+    idDispositivo: cleanDeviceValue(safeSessionGet(DEVICE_ID_STORAGE_KEY)),
+    sistemaOperativo: cleanDeviceValue(safeSessionGet(DEVICE_OS_STORAGE_KEY), 50),
+    modelo: cleanDeviceValue(safeSessionGet(DEVICE_MODEL_STORAGE_KEY))
+  };
+}
+
+export function hasTrackingDeviceMetadata(meta?: TrackingDeviceMetadata | null): boolean {
+  if (!meta) return false;
+  return Boolean(meta.idDispositivo || meta.sistemaOperativo || meta.modelo);
 }
 
 export function getTrackingVisitId(): string {
@@ -89,6 +176,7 @@ export function registerLinkOpen(options: {
   miwinToken?: string | null;
   ruta?: string;
 }): void {
+  captureDeviceMetadataFromEnvironment();
   const visitId = getTrackingVisitId();
   const ruta = options.ruta || (typeof window !== 'undefined' ? window.location.pathname : '/');
   setTrackingOrigen(options.origen, ruta);

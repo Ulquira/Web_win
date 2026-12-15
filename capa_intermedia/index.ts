@@ -552,12 +552,13 @@ app.get(
   followmiwinLimiter,
   ipWhitelistMiddleware,
   authFollowMiwin,
-  (_req, res) => {
+  (req, res) => {
     return res.json(
       buildGuestAppLinkPayload(
         PUBLIC_APP_URL,
         process.env.GUEST_APP_ROUTE_PATH,
-        process.env.GUEST_APP_ENABLED
+        process.env.GUEST_APP_ENABLED,
+        req.query as Record<string, any>
       )
     );
   }

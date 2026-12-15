@@ -48,7 +48,14 @@ app.use(
       return callback(null, false);
     },
     methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization', 'x-api-key'],
+    allowedHeaders: [
+      'Content-Type',
+      'Authorization',
+      'x-api-key',
+      'x-device-id',
+      'x-device-os',
+      'x-device-model'
+    ],
   })
 );
 app.use(express.json({ limit: '256kb' }));

@@ -4,7 +4,9 @@ import { API_BASE_URL } from './apiUrl';
 import {
   getTrackingOrigen,
   getTrackingVisitId,
-  getTrackingEntryPath
+  getTrackingEntryPath,
+  getTrackingDeviceMetadata,
+  isGuestValidatedToken
 } from './trackingSession';
 
 const firebaseConfig = {
@@ -90,6 +92,9 @@ export const trackEvent = async (eventName: string, eventParams?: Record<string,
       delete detalles.origen;
       delete detalles.skipDbLog;
 
+      const rawOrderToken = typeof eventParams?.token === 'string' ? eventParams.token : null;
+      const includeLoggedGuestDevice = Boolean(rawOrderToken && isGuestValidatedToken(rawOrderToken));
+
       fetch(`${API_BASE_URL}/api/log`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -97,7 +102,8 @@ export const trackEvent = async (eventName: string, eventParams?: Record<string,
           token,
           origen,
           evento: eventName,
-          detalles: Object.keys(detalles).length > 0 ? detalles : null
+          detalles: Object.keys(detalles).length > 0 ? detalles : null,
+          ...(includeLoggedGuestDevice ? { dispositivo: getTrackingDeviceMetadata() } : {})
         })
       }).catch(err => console.error("Error al guardar log custom en MySQL:", err));
     }
