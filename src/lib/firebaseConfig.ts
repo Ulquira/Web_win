@@ -1,6 +1,11 @@
 import { initializeApp, getApps, getApp } from 'firebase/app';
 import { getAnalytics, isSupported, logEvent, Analytics } from 'firebase/analytics';
 import { API_BASE_URL } from './apiUrl';
+import {
+  getTrackingOrigen,
+  getTrackingVisitId,
+  getTrackingEntryPath
+} from './trackingSession';
 
 const firebaseConfig = {
   apiKey: import.meta.env.VITE_FIREBASE_API_KEY || "AIzaSyAXszU1L5M-1H73V94vwWvoMQ7buzsAOkc",
@@ -66,16 +71,31 @@ export const trackEvent = async (eventName: string, eventParams?: Record<string,
 
   // 2. Base de Datos MySQL (Custom Logs_Traking)
   try {
-    const token = eventParams?.token || "";
+    if (eventParams?.skipDbLog) {
+      return;
+    }
+
+    const origen = eventParams?.origen || getTrackingOrigen();
+    const visitId = getTrackingVisitId();
+    const entryPath = getTrackingEntryPath();
+    const token = eventParams?.token || visitId;
+
     if (token) {
-      const detalles = { ...eventParams };
+      const detalles: Record<string, any> = {
+        ...eventParams,
+        visit_id: visitId,
+        ...(entryPath ? { ruta_entrada: entryPath } : {})
+      };
       delete detalles.token;
+      delete detalles.origen;
+      delete detalles.skipDbLog;
 
       fetch(`${API_BASE_URL}/api/log`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           token,
+          origen,
           evento: eventName,
           detalles: Object.keys(detalles).length > 0 ? detalles : null
         })

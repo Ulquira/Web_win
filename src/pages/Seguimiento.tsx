@@ -11,6 +11,13 @@ import { motion, AnimatePresence } from "framer-motion";
 import { MainLogo } from "@/components/MainLogo";
 import { API_BASE_URL } from "@/lib/apiUrl";
 import { trackEvent } from "@/lib/firebaseConfig";
+import {
+  registerLinkOpen,
+  setTrackingOrigen,
+  getTrackingOrigen,
+  getTrackingVisitId,
+  isGuestValidatedToken
+} from "@/lib/trackingSession";
 import { SinVisitaScreen } from "@/components/SinVisitaScreen";
 import { SvaServiceIcon } from "@/components/seguimiento/SvaServiceIcon";
 import { ReprogramModal } from "@/components/seguimiento/ReprogramModal";
@@ -117,6 +124,18 @@ const Seguimiento = ({ customToken, renderServiceSelector }: SeguimientoProps = 
  }
  }, []);
 
+ useEffect(() => {
+   if (!token) return;
+
+   if (customToken) {
+     setTrackingOrigen('app');
+   } else if (isGuestValidatedToken(token)) {
+     setTrackingOrigen('invitado');
+   } else {
+     registerLinkOpen({ origen: 'seguimiento', token });
+   }
+ }, [token, customToken]);
+
  // Registrar tiempo de estadía y si refrescó la página en nuestra base de datos
  useEffect(() => {
    if (!token) return;
@@ -138,8 +157,12 @@ const Seguimiento = ({ customToken, renderServiceSelector }: SeguimientoProps = 
 
      const logData = JSON.stringify({
        token,
+       origen: getTrackingOrigen(),
        evento: 'visita_finalizada',
-       detalles: { duracion_segundos: durationSeconds }
+       detalles: {
+         duracion_segundos: durationSeconds,
+         visit_id: getTrackingVisitId()
+       }
      });
 
      // El uso de fetch con keepalive es el estándar moderno y 100% confiable

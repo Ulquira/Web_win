@@ -5,6 +5,7 @@ import { motion, AnimatePresence } from "framer-motion";
 import { Loader2 } from "lucide-react";
 import { SinVisitaScreen } from "@/components/SinVisitaScreen";
 import { API_BASE_URL } from "@/lib/apiUrl";
+import { registerLinkOpen } from "@/lib/trackingSession";
 
 export interface VisitaItem {
   idoperacion: string | number;
@@ -106,6 +107,11 @@ export default function MiWinSeguimiento() {
   const [isSelectorOpen, setIsSelectorOpen] = useState(false);
 
   useEffect(() => {
+    registerLinkOpen({
+      origen: 'app',
+      miwinToken: token || null
+    });
+
     if (!token || token.length < 16) {
       setErrorMsg("Enlace inválido o incompleto. Ingresa desde el link enviado por WIN.");
       setLoading(false);

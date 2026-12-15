@@ -2,6 +2,7 @@ import { useEffect } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { motion } from "framer-motion";
 import pantallaWinEnRutaImg from "@/assets/pantalla_win_en_ruta.webp";
+import { setTrackingOrigen } from "@/lib/trackingSession";
 
 const Index = () => {
   const navigate = useNavigate();
@@ -11,6 +12,7 @@ const Index = () => {
     // Si la URL contiene un token directo como query param (?token=... o ?t=...)
     const queryToken = searchParams.get("token") || searchParams.get("t");
     if (queryToken) {
+      setTrackingOrigen("seguimiento", "/");
       navigate(`/seguimiento/${queryToken.trim()}`);
     }
   }, [searchParams, navigate]);

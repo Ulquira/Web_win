@@ -334,10 +334,30 @@ const parseUserAgent = (ua: string) => {
   return { sistema_operativo, navegador };
 };
 
-// Caché acotado en memoria para metadatos de token (CodiSegui, Zona, Producto, existencia)
-const tokenMetaCache = new BoundedTtlCache<{ exists: boolean; codisegui: string | null; zona: string | null; producto: string | null }>(5000);
+type TrackingOrigen = 'seguimiento' | 'app' | 'invitado';
+const trackingOrigenSchema = z.enum(['seguimiento', 'app', 'invitado']);
 
-async function getTokenMetadata(token: string) {
+interface TokenMetadata {
+  exists: boolean;
+  ordenId: number | null;
+  codisegui: string | null;
+  zona: string | null;
+  producto: string | null;
+}
+
+// Caché acotado en memoria para metadatos de token (OrdenId, CodiSegui, Zona, Producto, existencia)
+const tokenMetaCache = new BoundedTtlCache<TokenMetadata>(5000);
+
+async function getTokenMetadata(token: string): Promise<TokenMetadata> {
+  if (
+    !token ||
+    token.startsWith('visit_') ||
+    token.startsWith('doc_') ||
+    token.startsWith('app_')
+  ) {
+    return { exists: false, ordenId: null, codisegui: null, zona: null, producto: null };
+  }
+
   const cached = tokenMetaCache.get(token);
   if (cached) {
     return cached;
@@ -345,13 +365,13 @@ async function getTokenMetadata(token: string) {
   try {
     // 1. Buscar en VW_WinORdeTraba (Producción)
     let [rows]: any = await pool.query(
-      'SELECT CodiSegui, Zona, Producto FROM VW_WinORdeTraba WHERE token = ? LIMIT 1',
+      'SELECT OrdenId, CodiSegui, Zona, Producto FROM VW_WinORdeTraba WHERE token = ? LIMIT 1',
       [token]
     );
 
     if ((!rows || rows.length === 0) && isPrefixedTicketCode(token)) {
       [rows] = await pool.query(
-        'SELECT CodiSegui, Zona, Producto FROM VW_WinORdeTraba WHERE CodiSegui = ? LIMIT 1',
+        'SELECT OrdenId, CodiSegui, Zona, Producto FROM VW_WinORdeTraba WHERE CodiSegui = ? LIMIT 1',
         [token]
       );
     }
@@ -359,14 +379,19 @@ async function getTokenMetadata(token: string) {
     // 2. Fallback en Testmantra (QA / Pruebas)
     if (!rows || rows.length === 0) {
       [rows] = await pool.query(
-        'SELECT CodiSegui, Zona, Producto FROM Testmantra WHERE token = ? LIMIT 1',
+        'SELECT OrdenId, CodiSegui, Zona, Producto FROM Testmantra WHERE token = ? LIMIT 1',
         [token]
       );
     }
 
     if (rows && rows.length > 0) {
-      const meta = {
+      const rawOrdenId = rows[0].OrdenId;
+      const meta: TokenMetadata = {
         exists: true,
+        ordenId:
+          rawOrdenId !== null && rawOrdenId !== undefined && Number.isFinite(Number(rawOrdenId))
+            ? Number(rawOrdenId)
+            : null,
         codisegui: rows[0].CodiSegui || null,
         zona: rows[0].Zona || null,
         producto: rows[0].Producto || null
@@ -377,14 +402,89 @@ async function getTokenMetadata(token: string) {
   } catch (err) {
     console.error('Error obteniendo metadata de token para logs:', err);
   }
-  const notFoundMeta = { exists: false, codisegui: null, zona: null, producto: null };
+  const notFoundMeta: TokenMetadata = {
+    exists: false,
+    ordenId: null,
+    codisegui: null,
+    zona: null,
+    producto: null
+  };
   tokenMetaCache.set(token, notFoundMeta, 60_000);
   return notFoundMeta;
 }
 
+async function insertTrackingLog(entry: {
+  ordenId?: number | string | null;
+  token: string;
+  codisegui?: string | null;
+  zona?: string | null;
+  producto?: string | null;
+  origen?: TrackingOrigen | null;
+  evento: string;
+  ip_address: string;
+  detalles?: Record<string, any> | string | null;
+  sistema_operativo: string;
+  limaTime?: string;
+}): Promise<number | null> {
+  const ts = entry.limaTime || getLimaDateTime();
+  const numericOrdenId =
+    entry.ordenId !== null &&
+    entry.ordenId !== undefined &&
+    entry.ordenId !== '' &&
+    Number.isFinite(Number(entry.ordenId))
+      ? Number(entry.ordenId)
+      : null;
+
+  const detallesStr =
+    entry.detalles === null || entry.detalles === undefined
+      ? null
+      : typeof entry.detalles === 'string'
+      ? entry.detalles
+      : JSON.stringify(entry.detalles);
+
+  const insertSQL = `
+    INSERT INTO LOGS_TRAKING (OrdenId, token, codisegui, zona, producto, origen, evento, ip_address, detalles, sistema_operativo, timestamp, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `;
+
+  const [result]: any = await pool.query(insertSQL, [
+    numericOrdenId,
+    entry.token,
+    entry.codisegui || null,
+    entry.zona || null,
+    entry.producto || null,
+    entry.origen || null,
+    entry.evento,
+    entry.ip_address,
+    detallesStr,
+    entry.sistema_operativo,
+    ts,
+    ts
+  ]);
+
+  replicateChange('LOGS_TRAKING', 'INSERT', {
+    OrdenId: numericOrdenId,
+    token: entry.token,
+    codisegui: entry.codisegui || null,
+    zona: entry.zona || null,
+    producto: entry.producto || null,
+    origen: entry.origen || null,
+    evento: entry.evento,
+    ip_address: entry.ip_address,
+    detalles: detallesStr,
+    sistema_operativo: entry.sistema_operativo,
+    timestamp: ts,
+    created_at: ts
+  });
+
+  return result?.insertId ?? null;
+}
+
 // Endpoint para guardar Logs de Interacción en BD
 const logSchema = z.object({
-  token: z.string().min(5).max(150),
+  token: z.string().min(4).max(150),
+  origen: trackingOrigenSchema.optional().nullable(),
+  miwinToken: z.string().max(250).optional(),
   evento: z.string().max(100),
   detalles: z.any().optional(),
   dispositivo: z.any().optional()
@@ -397,100 +497,70 @@ router.post('/log', writeLimiter, async (req, res) => {
     return res.status(400).json({ success: false, message: 'Datos inválidos', errors: parseResult.error.format() });
   }
 
-  const { token, evento, detalles, dispositivo } = parseResult.data;
+  const { token, origen, miwinToken, evento, detalles } = parseResult.data;
+  const resolvedOrigen: TrackingOrigen = origen || 'seguimiento';
 
-  // Obtener IP real del cliente
   const ip_address = getClientIp(req);
-
-  // Obtener el User-Agent para detectar Navegador y Sistema Operativo
-  const userAgentHeader = req.headers['user-agent'] || '';
+  const userAgentHeader = String(req.headers['user-agent'] || '');
   const { navegador, sistema_operativo } = parseUserAgent(userAgentHeader);
-
   const limaTime = getLimaDateTime();
 
   try {
-    // Obtener CodiSegui, Zona y Producto asociados al token
     const meta = await getTokenMetadata(token);
 
+    let enrichedDetalles: any = detalles ?? null;
+    if (enrichedDetalles === null || (typeof enrichedDetalles === 'object' && !Array.isArray(enrichedDetalles))) {
+      const baseObj: Record<string, any> = { ...(enrichedDetalles || {}), navegador };
+      if (miwinToken) {
+        const decoded = decodeOpaqueToken(miwinToken);
+        if (decoded?.documento) {
+          baseObj.documento = String(decoded.documento).trim();
+          baseObj.miwin_token_expirado = isOpaqueTokenExpired(decoded.timestamp);
+        } else {
+          baseObj.miwin_token_invalido = true;
+        }
+      }
+      enrichedDetalles = baseObj;
+    }
+
     // Verificar si es la primera visita absoluta de este token a la web
-    let esPrimeraVisita = false;
-    if (evento === 'ver_seguimiento_instalacion') {
+    if (evento === 'ver_seguimiento_instalacion' && meta.exists) {
       const [rows]: any = await pool.query(
         "SELECT id FROM LOGS_TRAKING WHERE token = ? AND evento = 'primera_visita' LIMIT 1",
         [token]
       );
       if (rows.length === 0) {
-        esPrimeraVisita = true;
+        await insertTrackingLog({
+          ordenId: meta.ordenId,
+          token,
+          codisegui: meta.codisegui,
+          zona: meta.zona,
+          producto: meta.producto,
+          origen: resolvedOrigen,
+          evento: 'primera_visita',
+          ip_address,
+          detalles: enrichedDetalles,
+          sistema_operativo,
+          limaTime
+        });
       }
     }
 
-    // Si es la primera vez que abre el enlace, insertamos el evento de 'primera_visita'
-    if (esPrimeraVisita) {
-      const insertPrimeraQuery = `
-        INSERT INTO LOGS_TRAKING (token, codisegui, zona, producto, evento, ip_address, detalles, sistema_operativo, timestamp, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `;
-      await pool.query(insertPrimeraQuery, [
-        token, 
-        meta.codisegui,
-        meta.zona,
-        meta.producto,
-        'primera_visita', 
-        ip_address, 
-        detalles ? JSON.stringify(detalles) : null,
-        sistema_operativo,
-        limaTime,
-        limaTime
-      ]);
-
-      // Replicar en tiempo real a la BD secundaria
-      replicateChange('LOGS_TRAKING', 'INSERT', {
-        token,
-        codisegui: meta.codisegui,
-        zona: meta.zona,
-        producto: meta.producto,
-        evento: 'primera_visita',
-        ip_address,
-        detalles: detalles ? JSON.stringify(detalles) : null,
-        sistema_operativo,
-        timestamp: limaTime,
-        created_at: limaTime
-      });
-    }
-
-    // Insertar el evento actual normalmente
-    const query = `
-      INSERT INTO LOGS_TRAKING (token, codisegui, zona, producto, evento, ip_address, detalles, sistema_operativo, timestamp, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `;
-    await pool.query(query, [
-      token, 
-      meta.codisegui,
-      meta.zona,
-      meta.producto,
-      evento, 
-      ip_address, 
-      detalles ? JSON.stringify(detalles) : null,
-      sistema_operativo,
-      limaTime,
-      limaTime
-    ]);
-
-    // Replicar en tiempo real a la BD secundaria
-    replicateChange('LOGS_TRAKING', 'INSERT', {
+    await insertTrackingLog({
+      ordenId: meta.ordenId,
       token,
       codisegui: meta.codisegui,
       zona: meta.zona,
       producto: meta.producto,
+      origen: resolvedOrigen,
       evento,
       ip_address,
-      detalles: detalles ? JSON.stringify(detalles) : null,
+      detalles: enrichedDetalles,
       sistema_operativo,
-      timestamp: limaTime,
-      created_at: limaTime
+      limaTime
     });
 
-    res.json({ success: true });  
+    res.json({ success: true });
   } catch (error) {
     console.error('Error guardando log en BD:', error);
     res.status(500).json({ success: false, message: 'Error interno guardando el log' });
@@ -1122,12 +1192,17 @@ router.post('/route', routeLimiter, async (req, res) => {
 
 const guestDocCheckSchema = z.object({
   tipoDocumento: z.enum(['DNI', 'CE', 'RUC']).default('DNI'),
-  documento: z.string().min(5).max(20)
+  documento: z.string().min(5).max(20),
+  visitId: z.string().max(80).optional(),
+  ruta: z.string().max(100).optional()
 });
 
 const guestValidateSchema = guestDocCheckSchema.extend({
   pin: z.string().regex(/^\d{4}$/, 'El código debe tener 4 dígitos')
 });
+
+const guestDocTypedLogDedupeCache = new BoundedTtlCache<boolean>(5000);
+const GUEST_DOC_LOG_DEDUPE_TTL_MS = 60 * 1000;
 
 function isValidGuestDocFormat(tipoDocumento: 'DNI' | 'CE' | 'RUC', cleanDoc: string): boolean {
   if (tipoDocumento === 'DNI') return /^\d{8}$/.test(cleanDoc);
@@ -1260,7 +1335,20 @@ async function findTodayInstallationsByDocument(tipoDocumento: 'DNI' | 'CE' | 'R
   });
 }
 
-// Endpoint Invitado: Verificación inmediata en tiempo real si el documento tiene instalación hoy
+interface CachedGuestDocLookup {
+  exists: boolean;
+  telefonoMasked: string | null;
+  orderMeta: {
+    ordenId: number | string | null;
+    token: string;
+    codisegui: string | null;
+    zona: string | null;
+    producto: string | null;
+    estado: string | null;
+  } | null;
+}
+
+// Endpoint Invitado: Verificación inmediata en tiempo real si el documento tiene instalación vigente
 router.post('/invitado/verificar-documento', guestValidateLimiter, async (req, res) => {
   const parsed = guestDocCheckSchema.safeParse(req.body);
   if (!parsed.success) {
@@ -1272,7 +1360,7 @@ router.post('/invitado/verificar-documento', guestValidateLimiter, async (req, r
     });
   }
 
-  const { tipoDocumento } = parsed.data;
+  const { tipoDocumento, visitId, ruta } = parsed.data;
   const cleanDoc = parsed.data.documento.trim().replace(/[^0-9a-zA-Z]/g, '').toUpperCase();
 
   if (!isValidGuestDocFormat(tipoDocumento, cleanDoc)) {
@@ -1284,21 +1372,48 @@ router.post('/invitado/verificar-documento', guestValidateLimiter, async (req, r
     });
   }
 
+  const ip_address = getClientIp(req);
+  const userAgentHeader = String(req.headers['user-agent'] || '');
+  const { navegador, sistema_operativo } = parseUserAgent(userAgentHeader);
+
+  const logTypedDocumentOnce = (lookup: CachedGuestDocLookup) => {
+    const dedupeKey = `${visitId || ip_address}_${tipoDocumento}_${cleanDoc}`;
+    if (guestDocTypedLogDedupeCache.get(dedupeKey)) {
+      return;
+    }
+    guestDocTypedLogDedupeCache.set(dedupeKey, true, GUEST_DOC_LOG_DEDUPE_TTL_MS);
+
+    const meta = lookup.orderMeta;
+    insertTrackingLog({
+      ordenId: meta?.ordenId ?? null,
+      token: meta?.token || visitId || `doc_${cleanDoc}`,
+      codisegui: meta?.codisegui ?? null,
+      zona: meta?.zona ?? null,
+      producto: meta?.producto ?? null,
+      origen: 'invitado',
+      evento: 'invitado_documento_tipificado',
+      ip_address,
+      sistema_operativo,
+      detalles: {
+        tipo_documento: tipoDocumento,
+        documento: cleanDoc,
+        tiene_orden_activa: lookup.exists,
+        orden_id: meta?.ordenId ?? null,
+        estado_orden: meta?.estado ?? null,
+        visit_id: visitId || null,
+        ruta: ruta || null,
+        navegador
+      }
+    }).catch((err) => console.error('Error registrando invitado_documento_tipificado:', err));
+  };
+
   const cacheKey = `guest_doc_exists_${tipoDocumento}_${cleanDoc}`;
-  const cachedDoc = apiCache.get(cacheKey) as
-    | boolean
-    | { exists?: boolean; telefonoMasked?: string | null }
-    | undefined;
+  const cachedDoc = apiCache.get(cacheKey) as CachedGuestDocLookup | undefined;
 
-  if (cachedDoc !== undefined) {
-    const cachedExists =
-      typeof cachedDoc === 'boolean' ? cachedDoc : Boolean(cachedDoc?.exists);
-    const cachedPhoneMasked =
-      typeof cachedDoc === 'object' && cachedDoc !== null
-        ? (cachedDoc.telefonoMasked ?? null)
-        : null;
+  if (cachedDoc !== undefined && typeof cachedDoc === 'object' && cachedDoc !== null) {
+    logTypedDocumentOnce(cachedDoc);
 
-    if (!cachedExists) {
+    if (!cachedDoc.exists) {
       return res.status(404).json({
         success: false,
         exists: false,
@@ -1307,21 +1422,42 @@ router.post('/invitado/verificar-documento', guestValidateLimiter, async (req, r
         message: 'El número de documento ingresado no es válido.'
       });
     }
-    return res.json({ success: true, exists: true, telefonoMasked: cachedPhoneMasked });
+    return res.json({
+      success: true,
+      exists: true,
+      telefonoMasked: cachedDoc.telefonoMasked ?? null
+    });
   }
 
   try {
     const instalacionesHoy = await findTodayInstallationsByDocument(tipoDocumento, cleanDoc);
     const exists = instalacionesHoy.length > 0;
+    const firstOp = instalacionesHoy[0];
 
-    const rawPhone = String(instalacionesHoy[0]?.telefono || '').replace(/\D/g, '');
+    const rawPhone = String(firstOp?.telefono || '').replace(/\D/g, '');
     const last9 = rawPhone.length >= 9 ? rawPhone.slice(-9) : rawPhone;
     const telefonoMasked =
       last9.length === 9
         ? `+51 ${last9[0]}•• ••• ${last9.slice(-3)}`
         : null;
 
-    apiCache.set(cacheKey, { exists, telefonoMasked }, 15_000);
+    const lookupPayload: CachedGuestDocLookup = {
+      exists,
+      telefonoMasked,
+      orderMeta: exists && firstOp
+        ? {
+            ordenId: firstOp.idoperacion ?? null,
+            token: String(firstOp.token).trim(),
+            codisegui: firstOp.codisegui || null,
+            zona: firstOp.zona || null,
+            producto: firstOp.producto || null,
+            estado: firstOp.Estado ? String(firstOp.Estado).trim() : null
+          }
+        : null
+    };
+
+    apiCache.set(cacheKey, lookupPayload, 15_000);
+    logTypedDocumentOnce(lookupPayload);
 
     if (!exists) {
       return res.status(404).json({
@@ -1355,7 +1491,7 @@ router.post('/invitado/solicitar-codigo', guestResendLimiter, async (req, res) =
     });
   }
 
-  const { tipoDocumento } = parsed.data;
+  const { tipoDocumento, visitId, ruta } = parsed.data;
   const cleanDoc = parsed.data.documento.trim().replace(/[^0-9a-zA-Z]/g, '').toUpperCase();
 
   if (!isValidGuestDocFormat(tipoDocumento, cleanDoc)) {
@@ -1396,51 +1532,31 @@ router.post('/invitado/solicitar-codigo', guestResendLimiter, async (req, res) =
     const ip_address = getClientIp(req);
     const userAgentHeader = String(req.headers['user-agent'] || '');
     const { navegador, sistema_operativo } = parseUserAgent(userAgentHeader);
-    const limaTime = getLimaDateTime();
-    const evento = 'solicitar_reenvio_codigo_wsp';
 
-    const detallesStr = JSON.stringify({
-      origen: 'invitado_instalacion',
-      accion: 'reenvio_codigo_seguimiento_wsp',
-      tipo_documento: tipoDocumento,
-      documento: cleanDoc,
-      orden_id: op.idoperacion ?? null,
-      telefono_destino: telefonoDestino,
-      cliente_nombre: op.cliente_nombre ? String(op.cliente_nombre).trim() : null,
-      estado_orden: op.Estado ? String(op.Estado).trim() : null,
-      tiene_pin: Boolean(op.pin_token && String(op.pin_token).trim().length === 4),
-      navegador
-    });
-
-    const insertQuery = `
-      INSERT INTO LOGS_TRAKING (token, codisegui, zona, producto, evento, ip_address, detalles, sistema_operativo, timestamp, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `;
-
-    const [insertResult]: any = await pool.query(insertQuery, [
-      token,
-      op.codisegui || null,
-      op.zona || null,
-      op.producto || null,
-      evento,
-      ip_address,
-      detallesStr,
-      sistema_operativo,
-      limaTime,
-      limaTime
-    ]);
-
-    replicateChange('LOGS_TRAKING', 'INSERT', {
+    const logId = await insertTrackingLog({
+      ordenId: op.idoperacion ?? null,
       token,
       codisegui: op.codisegui || null,
       zona: op.zona || null,
       producto: op.producto || null,
-      evento,
+      origen: 'invitado',
+      evento: 'solicitar_reenvio_codigo_wsp',
       ip_address,
-      detalles: detallesStr,
       sistema_operativo,
-      timestamp: limaTime,
-      created_at: limaTime
+      detalles: {
+        origen: 'invitado_instalacion',
+        accion: 'reenvio_codigo_seguimiento_wsp',
+        tipo_documento: tipoDocumento,
+        documento: cleanDoc,
+        orden_id: op.idoperacion ?? null,
+        telefono_destino: telefonoDestino,
+        cliente_nombre: op.cliente_nombre ? String(op.cliente_nombre).trim() : null,
+        estado_orden: op.Estado ? String(op.Estado).trim() : null,
+        tiene_pin: Boolean(op.pin_token && String(op.pin_token).trim().length === 4),
+        visit_id: visitId || null,
+        ruta: ruta || null,
+        navegador
+      }
     });
 
     guestResendCooldownCache.set(cooldownKey, Date.now(), GUEST_RESEND_COOLDOWN_MS);
@@ -1448,7 +1564,7 @@ router.post('/invitado/solicitar-codigo', guestResendLimiter, async (req, res) =
     return res.json({
       success: true,
       logged: true,
-      logId: insertResult?.insertId ?? null,
+      logId,
       telefonoMasked
     });
   } catch (error) {
@@ -1460,7 +1576,7 @@ router.post('/invitado/solicitar-codigo', guestResendLimiter, async (req, res) =
   }
 });
 
-// Endpoint Invitado: Valida documento + PIN estrictamente para INSTALACIONES programadas hoy (F.Visita)
+// Endpoint Invitado: Valida documento + PIN para instalaciones vigentes y registra el resultado del intento en LOGS_TRAKING
 router.post('/invitado/validar', guestValidateLimiter, async (req, res) => {
   const parsed = guestValidateSchema.safeParse(req.body);
   if (!parsed.success) {
@@ -1471,7 +1587,7 @@ router.post('/invitado/validar', guestValidateLimiter, async (req, res) => {
     });
   }
 
-  const { tipoDocumento, pin } = parsed.data;
+  const { tipoDocumento, pin, visitId, ruta } = parsed.data;
   const cleanDoc = parsed.data.documento.trim().replace(/[^0-9a-zA-Z]/g, '').toUpperCase();
 
   if (!isValidGuestDocFormat(tipoDocumento, cleanDoc)) {
@@ -1483,9 +1599,30 @@ router.post('/invitado/validar', guestValidateLimiter, async (req, res) => {
   }
 
   const clientIp = getClientIp(req);
+  const userAgentHeader = String(req.headers['user-agent'] || '');
+  const { navegador, sistema_operativo } = parseUserAgent(userAgentHeader);
+
   const attemptKey = `guest_fail_${clientIp}_${cleanDoc}`;
   const currentFailures = guestPinAttemptsCache.get(attemptKey) || 0;
   if (currentFailures >= MAX_GUEST_PIN_ATTEMPTS) {
+    insertTrackingLog({
+      token: visitId || `doc_${cleanDoc}`,
+      origen: 'invitado',
+      evento: 'invitado_intento_login',
+      ip_address: clientIp,
+      sistema_operativo,
+      detalles: {
+        tipo_documento: tipoDocumento,
+        documento: cleanDoc,
+        resultado: 'BLOQUEADO_POR_INTENTOS',
+        codigo_error: 'PIN_LOCKED',
+        intento_nro: currentFailures + 1,
+        visit_id: visitId || null,
+        ruta: ruta || null,
+        navegador
+      }
+    }).catch((err) => console.error('Error registrando PIN_LOCKED en LOGS_TRAKING:', err));
+
     return res.status(429).json({
       success: false,
       code: 'PIN_LOCKED',
@@ -1496,8 +1633,26 @@ router.post('/invitado/validar', guestValidateLimiter, async (req, res) => {
   try {
     const instalacionesHoy = await findTodayInstallationsByDocument(tipoDocumento, cleanDoc);
 
-    // 1. Verificar si el documento tiene una instalación programada hoy
+    // 1. Verificar si el documento tiene una instalación vigente
     if (instalacionesHoy.length === 0) {
+      insertTrackingLog({
+        token: visitId || `doc_${cleanDoc}`,
+        origen: 'invitado',
+        evento: 'invitado_intento_login',
+        ip_address: clientIp,
+        sistema_operativo,
+        detalles: {
+          tipo_documento: tipoDocumento,
+          documento: cleanDoc,
+          resultado: 'DOCUMENTO_SIN_ORDEN',
+          codigo_error: 'DOCUMENT_NOT_FOUND',
+          intento_nro: currentFailures + 1,
+          visit_id: visitId || null,
+          ruta: ruta || null,
+          navegador
+        }
+      }).catch((err) => console.error('Error registrando DOCUMENT_NOT_FOUND en LOGS_TRAKING:', err));
+
       return res.status(404).json({
         success: false,
         code: 'DOCUMENT_NOT_FOUND',
@@ -1512,7 +1667,34 @@ router.post('/invitado/validar', guestValidateLimiter, async (req, res) => {
     });
 
     if (!matched) {
-      guestPinAttemptsCache.set(attemptKey, currentFailures + 1, GUEST_LOCKOUT_TTL_MS);
+      const nextFailureCount = currentFailures + 1;
+      guestPinAttemptsCache.set(attemptKey, nextFailureCount, GUEST_LOCKOUT_TTL_MS);
+      const topOp = instalacionesHoy[0];
+
+      insertTrackingLog({
+        ordenId: topOp?.idoperacion ?? null,
+        token: topOp?.token ? String(topOp.token).trim() : (visitId || `doc_${cleanDoc}`),
+        codisegui: topOp?.codisegui || null,
+        zona: topOp?.zona || null,
+        producto: topOp?.producto || null,
+        origen: 'invitado',
+        evento: 'invitado_intento_login',
+        ip_address: clientIp,
+        sistema_operativo,
+        detalles: {
+          tipo_documento: tipoDocumento,
+          documento: cleanDoc,
+          resultado: 'PIN_INCORRECTO',
+          codigo_error: 'INVALID_PIN',
+          intento_nro: nextFailureCount,
+          orden_id: topOp?.idoperacion ?? null,
+          estado_orden: topOp?.Estado ? String(topOp.Estado).trim() : null,
+          visit_id: visitId || null,
+          ruta: ruta || null,
+          navegador
+        }
+      }).catch((err) => console.error('Error registrando INVALID_PIN en LOGS_TRAKING:', err));
+
       return res.status(401).json({
         success: false,
         code: 'INVALID_PIN',
@@ -1521,6 +1703,30 @@ router.post('/invitado/validar', guestValidateLimiter, async (req, res) => {
     }
 
     guestPinAttemptsCache.delete(attemptKey);
+
+    insertTrackingLog({
+      ordenId: matched.idoperacion ?? null,
+      token: String(matched.token).trim(),
+      codisegui: matched.codisegui || null,
+      zona: matched.zona || null,
+      producto: matched.producto || null,
+      origen: 'invitado',
+      evento: 'invitado_intento_login',
+      ip_address: clientIp,
+      sistema_operativo,
+      detalles: {
+        tipo_documento: tipoDocumento,
+        documento: cleanDoc,
+        resultado: 'EXITOSO',
+        codigo_error: null,
+        intento_nro: currentFailures + 1,
+        orden_id: matched.idoperacion ?? null,
+        estado_orden: matched.Estado ? String(matched.Estado).trim() : null,
+        visit_id: visitId || null,
+        ruta: ruta || null,
+        navegador
+      }
+    }).catch((err) => console.error('Error registrando login EXITOSO en LOGS_TRAKING:', err));
 
     return res.json({
       success: true,

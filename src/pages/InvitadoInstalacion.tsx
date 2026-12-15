@@ -4,6 +4,11 @@ import { motion, AnimatePresence } from "framer-motion";
 import { ChevronDown, AlertCircle, Loader2, Check } from "lucide-react";
 import { API_BASE_URL } from "@/lib/apiUrl";
 import { trackEvent } from "@/lib/firebaseConfig";
+import {
+  registerLinkOpen,
+  getTrackingVisitId,
+  markGuestValidatedToken
+} from "@/lib/trackingSession";
 
 type TipoDocumento = "DNI" | "CE" | "RUC";
 
@@ -50,6 +55,10 @@ export default function InvitadoInstalacion() {
   );
 
   useEffect(() => {
+    registerLinkOpen({ origen: "invitado" });
+  }, []);
+
+  useEffect(() => {
     if (!isDocDropdownOpen) return;
 
     const handleClickOutside = (event: MouseEvent) => {
@@ -85,7 +94,12 @@ export default function InvitadoInstalacion() {
         const res = await fetch(`${API_BASE_URL}/api/invitado/verificar-documento`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ tipoDocumento, documento }),
+          body: JSON.stringify({
+            tipoDocumento,
+            documento,
+            visitId: getTrackingVisitId(),
+            ruta: window.location.pathname,
+          }),
           signal: controller.signal,
         });
 
@@ -199,15 +213,19 @@ export default function InvitadoInstalacion() {
           tipoDocumento,
           documento,
           pin: codigo,
+          visitId: getTrackingVisitId(),
+          ruta: window.location.pathname,
         }),
       });
 
       const result = await response.json();
 
       if (response.ok && result.success && result.token) {
+        markGuestValidatedToken(result.token);
         trackEvent("invitado_instalacion_validado", {
           token: result.token,
           tipo_documento: tipoDocumento,
+          skipDbLog: true,
         });
         navigate(`/seguimiento/${encodeURIComponent(result.token)}`);
         return;
@@ -657,7 +675,12 @@ export default function InvitadoInstalacion() {
                         const res = await fetch(`${API_BASE_URL}/api/invitado/solicitar-codigo`, {
                           method: "POST",
                           headers: { "Content-Type": "application/json" },
-                          body: JSON.stringify({ tipoDocumento, documento }),
+                          body: JSON.stringify({
+                            tipoDocumento,
+                            documento,
+                            visitId: getTrackingVisitId(),
+                            ruta: window.location.pathname,
+                          }),
                         });
                         const data = await res.json();
 
@@ -667,6 +690,7 @@ export default function InvitadoInstalacion() {
                           }
                           trackEvent("invitado_solicitar_codigo_wsp", {
                             tipo_documento: tipoDocumento,
+                            skipDbLog: true,
                           });
                           setCodeSentSuccess(true);
                           return;

@@ -10,7 +10,7 @@ const REPLICATION_SECRET = process.env.REPLICATION_SECRET || 'mi_llave_secreta_d
 
 const ALLOWED_TABLES: Record<string, Set<string>> = {
   REPROGRAMACIONES: new Set(['id', 'token', 'fecha_solicitada', 'turno', 'motivo', 'fecha_registro']),
-  LOGS_TRAKING: new Set(['id', 'token', 'codisegui', 'zona', 'producto', 'evento', 'ip_address', 'detalles', 'sistema_operativo', 'timestamp', 'created_at']),
+  LOGS_TRAKING: new Set(['id', 'OrdenId', 'token', 'codisegui', 'zona', 'producto', 'origen', 'evento', 'ip_address', 'detalles', 'sistema_operativo', 'timestamp', 'created_at']),
   ENCUESTAS: new Set(['id', 'token', 'instalacion_concretada', 'tecnico_trato', 'tecnico_puntualidad', 'tecnico_claridad', 'tecnico_orden', 'tecnico_efectividad', 'satisfaccion_general', 'satisfaccion_comentario', 'facilidad_gestion', 'facilidad_motivo', 'fecha_registro']),
   Encuesta_app: new Set(['id', 'token', 'orden_id', 'codisegui', 'satisfaccion_atencion', 'facilidad_uso', 'satisfaccion_experiencia', 'seguridad_datos_tecnico', 'comentarios', 'ip_address', 'user_agent', 'fecha_registro'])
 };
