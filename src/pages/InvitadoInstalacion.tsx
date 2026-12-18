@@ -100,6 +100,7 @@ export default function InvitadoInstalacion() {
             documento,
             visitId: getTrackingVisitId(),
             ruta: window.location.pathname,
+            dispositivo: getTrackingDeviceMetadata(),
           }),
           signal: controller.signal,
         });
@@ -682,6 +683,7 @@ export default function InvitadoInstalacion() {
                             documento,
                             visitId: getTrackingVisitId(),
                             ruta: window.location.pathname,
+                            dispositivo: getTrackingDeviceMetadata(),
                           }),
                         });
                         const data = await res.json();

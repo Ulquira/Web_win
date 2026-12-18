@@ -187,26 +187,27 @@ test('Security Helpers: PIN redaction, IDOR ticket filter, CSPRNG PIN, and timin
       'https://enruta.win.pe',
       '/w/r7k4m9x2q5',
       'true',
-      { deviceId: 'POST-JSON-77', model: 'iPhone 16' },
+      { deviceId: 'POST-JSON-77', model: 'iPhone 16', id_sesion: 'SES-9001' },
       { 'x-device-os': 'iOS 18.2' }
     ),
     {
       success: true,
       enabled: true,
       modo: 'invitado',
-      link: 'https://enruta.win.pe/w/r7k4m9x2q5?id_dispositivo=POST-JSON-77&so=iOS+18.2&modelo=iPhone+16'
+      link: 'https://enruta.win.pe/w/r7k4m9x2q5?id_dispositivo=POST-JSON-77&so=iOS+18.2&modelo=iPhone+16&id_sesion=SES-9001'
     }
   );
 
   assert.deepEqual(
     extractGuestDeviceMetadata(
-      { device_id: '  ABC-99 ', os: 'iOS 18.1' },
+      { device_id: '  ABC-99 ', os: 'iOS 18.1', id_sesion: '  SESS-XYZ  ' },
       { 'x-device-model': 'iPhone 16 Pro' }
     ),
     {
       idDispositivo: 'ABC-99',
       sistemaOperativo: 'iOS 18.1',
-      modelo: 'iPhone 16 Pro'
+      modelo: 'iPhone 16 Pro',
+      idSesion: 'SESS-XYZ'
     }
   );
 });

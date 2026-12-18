@@ -54,7 +54,8 @@ app.use(
       'x-api-key',
       'x-device-id',
       'x-device-os',
-      'x-device-model'
+      'x-device-model',
+      'x-session-id'
     ],
   })
 );

@@ -20,6 +20,7 @@ import {
   isPrefixedTicketCode,
   normalizeClientIp,
   buildGuestAppLinkPayload,
+  appendDeviceQueryParams,
   extractGuestDeviceMetadata
 } from '../shared/orderHelpers.ts';
 
@@ -342,11 +343,13 @@ interface TokenMetadata {
   exists: boolean;
   ordenId: number | null;
   codisegui: string | null;
+  documento: string | null;
+  codigoPedido: string | null;
   zona: string | null;
   producto: string | null;
 }
 
-// Caché acotado en memoria para metadatos de token (OrdenId, CodiSegui, Zona, Producto, existencia)
+// Caché acotado en memoria para metadatos de token (OrdenId, CodiSegui, Documento, CodigoPedido, Zona, Producto)
 const tokenMetaCache = new BoundedTtlCache<TokenMetadata>(5000);
 
 async function getTokenMetadata(token: string): Promise<TokenMetadata> {
@@ -356,23 +359,41 @@ async function getTokenMetadata(token: string): Promise<TokenMetadata> {
     token.startsWith('doc_') ||
     token.startsWith('app_')
   ) {
-    return { exists: false, ordenId: null, codisegui: null, zona: null, producto: null };
+    return {
+      exists: false,
+      ordenId: null,
+      codisegui: null,
+      documento: null,
+      codigoPedido: null,
+      zona: null,
+      producto: null
+    };
   }
 
   const cached = tokenMetaCache.get(token);
   if (cached) {
     return cached;
   }
+
+  const metaColumnsSQL = `
+    OrdenId,
+    CodiSegui,
+    NULLIF(TRIM(REPLACE(\`Número Documento\`, '*', '')), '') AS Documento,
+    COALESCE(NULLIF(TRIM(CodiSeguiClien), ''), NULLIF(TRIM(CodiClien), '')) AS CodigoPedido,
+    Zona,
+    Producto
+  `;
+
   try {
     // 1. Buscar en VW_WinORdeTraba (Producción)
     let [rows]: any = await pool.query(
-      'SELECT OrdenId, CodiSegui, Zona, Producto FROM VW_WinORdeTraba WHERE token = ? LIMIT 1',
+      `SELECT ${metaColumnsSQL} FROM VW_WinORdeTraba WHERE token = ? LIMIT 1`,
       [token]
     );
 
     if ((!rows || rows.length === 0) && isPrefixedTicketCode(token)) {
       [rows] = await pool.query(
-        'SELECT OrdenId, CodiSegui, Zona, Producto FROM VW_WinORdeTraba WHERE CodiSegui = ? LIMIT 1',
+        `SELECT ${metaColumnsSQL} FROM VW_WinORdeTraba WHERE CodiSegui = ? LIMIT 1`,
         [token]
       );
     }
@@ -380,7 +401,7 @@ async function getTokenMetadata(token: string): Promise<TokenMetadata> {
     // 2. Fallback en Testmantra (QA / Pruebas)
     if (!rows || rows.length === 0) {
       [rows] = await pool.query(
-        'SELECT OrdenId, CodiSegui, Zona, Producto FROM Testmantra WHERE token = ? LIMIT 1',
+        `SELECT ${metaColumnsSQL} FROM Testmantra WHERE token = ? LIMIT 1`,
         [token]
       );
     }
@@ -393,7 +414,9 @@ async function getTokenMetadata(token: string): Promise<TokenMetadata> {
           rawOrdenId !== null && rawOrdenId !== undefined && Number.isFinite(Number(rawOrdenId))
             ? Number(rawOrdenId)
             : null,
-        codisegui: rows[0].CodiSegui || null,
+        codisegui: rows[0].CodiSegui ? String(rows[0].CodiSegui).trim() : null,
+        documento: rows[0].Documento ? String(rows[0].Documento).trim().slice(0, 30) : null,
+        codigoPedido: rows[0].CodigoPedido ? String(rows[0].CodigoPedido).trim().slice(0, 100) : null,
         zona: rows[0].Zona || null,
         producto: rows[0].Producto || null
       };
@@ -407,6 +430,8 @@ async function getTokenMetadata(token: string): Promise<TokenMetadata> {
     exists: false,
     ordenId: null,
     codisegui: null,
+    documento: null,
+    codigoPedido: null,
     zona: null,
     producto: null
   };
@@ -418,6 +443,8 @@ async function insertTrackingLog(entry: {
   ordenId?: number | string | null;
   token: string;
   codisegui?: string | null;
+  documento?: string | null;
+  codigo_pedido?: string | null;
   zona?: string | null;
   producto?: string | null;
   origen?: TrackingOrigen | null;
@@ -427,6 +454,7 @@ async function insertTrackingLog(entry: {
   sistema_operativo: string;
   id_dispositivo?: string | null;
   modelo?: string | null;
+  id_sesion?: string | null;
   limaTime?: string;
 }): Promise<number | null> {
   const ts = entry.limaTime || getLimaDateTime();
@@ -438,6 +466,12 @@ async function insertTrackingLog(entry: {
       ? Number(entry.ordenId)
       : null;
 
+  const cleanDocCol = entry.documento ? String(entry.documento).trim().slice(0, 30) : null;
+  const cleanPedidoCol = entry.codigo_pedido ? String(entry.codigo_pedido).trim().slice(0, 100) : null;
+  const cleanDevIdCol = entry.id_dispositivo ? String(entry.id_dispositivo).trim().slice(0, 120) : null;
+  const cleanModeloCol = entry.modelo ? String(entry.modelo).trim().slice(0, 120) : null;
+  const cleanSesionCol = entry.id_sesion ? String(entry.id_sesion).trim().slice(0, 120) : null;
+
   const detallesStr =
     entry.detalles === null || entry.detalles === undefined
       ? null
@@ -446,14 +480,16 @@ async function insertTrackingLog(entry: {
       : JSON.stringify(entry.detalles);
 
   const insertSQL = `
-    INSERT INTO LOGS_TRAKING (OrdenId, token, codisegui, zona, producto, origen, evento, ip_address, detalles, sistema_operativo, id_dispositivo, modelo, timestamp, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO LOGS_TRAKING (OrdenId, token, codisegui, documento, codigo_pedido, zona, producto, origen, evento, ip_address, detalles, sistema_operativo, id_dispositivo, modelo, id_sesion, timestamp, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `;
 
   const [result]: any = await pool.query(insertSQL, [
     numericOrdenId,
     entry.token,
     entry.codisegui || null,
+    cleanDocCol,
+    cleanPedidoCol,
     entry.zona || null,
     entry.producto || null,
     entry.origen || null,
@@ -461,8 +497,9 @@ async function insertTrackingLog(entry: {
     entry.ip_address,
     detallesStr,
     entry.sistema_operativo,
-    entry.id_dispositivo || null,
-    entry.modelo || null,
+    cleanDevIdCol,
+    cleanModeloCol,
+    cleanSesionCol,
     ts,
     ts
   ]);
@@ -471,6 +508,8 @@ async function insertTrackingLog(entry: {
     OrdenId: numericOrdenId,
     token: entry.token,
     codisegui: entry.codisegui || null,
+    documento: cleanDocCol,
+    codigo_pedido: cleanPedidoCol,
     zona: entry.zona || null,
     producto: entry.producto || null,
     origen: entry.origen || null,
@@ -478,8 +517,9 @@ async function insertTrackingLog(entry: {
     ip_address: entry.ip_address,
     detalles: detallesStr,
     sistema_operativo: entry.sistema_operativo,
-    id_dispositivo: entry.id_dispositivo || null,
-    modelo: entry.modelo || null,
+    id_dispositivo: cleanDevIdCol,
+    modelo: cleanModeloCol,
+    id_sesion: cleanSesionCol,
     timestamp: ts,
     created_at: ts
   });
@@ -518,6 +558,7 @@ router.post('/log', writeLimiter, async (req, res) => {
 
   try {
     const meta = await getTokenMetadata(token);
+    let decodedMiwinDoc: string | null = null;
 
     let enrichedDetalles: any = detalles ?? null;
     if (enrichedDetalles === null || (typeof enrichedDetalles === 'object' && !Array.isArray(enrichedDetalles))) {
@@ -525,7 +566,8 @@ router.post('/log', writeLimiter, async (req, res) => {
       if (miwinToken) {
         const decoded = decodeOpaqueToken(miwinToken);
         if (decoded?.documento) {
-          baseObj.documento = String(decoded.documento).trim();
+          decodedMiwinDoc = String(decoded.documento).trim();
+          baseObj.documento = decodedMiwinDoc;
           baseObj.miwin_token_expirado = isOpaqueTokenExpired(decoded.timestamp);
         } else {
           baseObj.miwin_token_invalido = true;
@@ -533,6 +575,20 @@ router.post('/log', writeLimiter, async (req, res) => {
       }
       enrichedDetalles = baseObj;
     }
+
+    const fallbackDetallesDoc =
+      detalles && typeof detalles === 'object' && typeof detalles.documento === 'string'
+        ? detalles.documento.trim()
+        : null;
+    const resolvedDocumento = meta.documento || decodedMiwinDoc || fallbackDetallesDoc || null;
+    const fallbackVisitSession =
+      detalles && typeof detalles === 'object' && typeof detalles.visit_id === 'string'
+        ? detalles.visit_id.trim()
+        : null;
+    const resolvedIdSesion =
+      devMeta.idSesion ||
+      fallbackVisitSession ||
+      (token.startsWith('visit_') ? token : null);
 
     // Verificar si es la primera visita absoluta de este token a la web
     if (evento === 'ver_seguimiento_instalacion' && meta.exists) {
@@ -545,6 +601,8 @@ router.post('/log', writeLimiter, async (req, res) => {
           ordenId: meta.ordenId,
           token,
           codisegui: meta.codisegui,
+          documento: resolvedDocumento,
+          codigo_pedido: meta.codigoPedido,
           zona: meta.zona,
           producto: meta.producto,
           origen: resolvedOrigen,
@@ -554,6 +612,7 @@ router.post('/log', writeLimiter, async (req, res) => {
           sistema_operativo: resolvedSistemaOperativo,
           id_dispositivo: devMeta.idDispositivo,
           modelo: devMeta.modelo,
+          id_sesion: resolvedIdSesion,
           limaTime
         });
       }
@@ -563,6 +622,8 @@ router.post('/log', writeLimiter, async (req, res) => {
       ordenId: meta.ordenId,
       token,
       codisegui: meta.codisegui,
+      documento: resolvedDocumento,
+      codigo_pedido: meta.codigoPedido,
       zona: meta.zona,
       producto: meta.producto,
       origen: resolvedOrigen,
@@ -572,6 +633,7 @@ router.post('/log', writeLimiter, async (req, res) => {
       sistema_operativo: resolvedSistemaOperativo,
       id_dispositivo: devMeta.idDispositivo,
       modelo: devMeta.modelo,
+      id_sesion: resolvedIdSesion,
       limaTime
     });
 
@@ -1025,14 +1087,12 @@ router.post(
   handleFollowMiwinInvitadoLink
 );
 
-// Endpoint FollowMiWIN: Consulta por documento para integraciones de otras áreas
-router.get(
-  ['/followmiwin/:documento', '/followmiwin'],
-  followmiwinLimiter,
-  ipWhitelistMiddleware,
-  authFollowMiwin,
-  async (req, res) => {
-  const paramDoc = req.params.documento || (req.query.documento as string);
+// Endpoint FollowMiWIN: Consulta por documento para integraciones de otras áreas (acepta GET y POST con metadatos de sesión/dispositivo)
+const handleFollowMiwinByDocumento: express.RequestHandler = async (req, res) => {
+  const paramDoc =
+    req.params.documento ||
+    (req.query.documento as string) ||
+    (req.body && typeof req.body === 'object' ? req.body.documento : undefined);
   const rawDoc = String(paramDoc || '').trim();
   const cleanDoc = rawDoc.replace(/[^0-9a-zA-Z]/g, '');
 
@@ -1092,10 +1152,19 @@ router.get(
 
     const ultimoRegistro = listAll[0] || null;
 
+    const bodyObj =
+      req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : {};
+    const mergedDeviceSource = { ...(req.query as Record<string, any>), ...bodyObj };
+    const baseMiwinLink = `${PUBLIC_APP_URL}/miwin/v/${createOpaqueToken(cleanDoc)}`;
+
     return res.json({
       success: true,
       documento: cleanDoc,
-      link: `${PUBLIC_APP_URL}/miwin/v/${createOpaqueToken(cleanDoc)}`,
+      link: appendDeviceQueryParams(
+        baseMiwinLink,
+        mergedDeviceSource,
+        req.headers as Record<string, any>
+      ),
       ordenes_abiertas: casesSet.size,
       ultimo_estado: ultimoRegistro ? ultimoRegistro.estado : null,
       total_registros_encontrados: listAll.length
@@ -1107,7 +1176,23 @@ router.get(
       message: 'Error interno del servidor al consultar followmiwin'
     });
   }
-});
+};
+
+router.get(
+  ['/followmiwin/:documento', '/followmiwin'],
+  followmiwinLimiter,
+  ipWhitelistMiddleware,
+  authFollowMiwin,
+  handleFollowMiwinByDocumento
+);
+
+router.post(
+  ['/followmiwin/:documento', '/followmiwin'],
+  followmiwinLimiter,
+  ipWhitelistMiddleware,
+  authFollowMiwin,
+  handleFollowMiwinByDocumento
+);
 
 const routeCoordSchema = z.tuple([
   z.number().min(-90).max(90),
@@ -1225,12 +1310,12 @@ const guestDocCheckSchema = z.object({
   tipoDocumento: z.enum(['DNI', 'CE', 'RUC']).default('DNI'),
   documento: z.string().min(5).max(20),
   visitId: z.string().max(80).optional(),
-  ruta: z.string().max(100).optional()
+  ruta: z.string().max(100).optional(),
+  dispositivo: z.any().optional()
 });
 
 const guestValidateSchema = guestDocCheckSchema.extend({
-  pin: z.string().regex(/^\d{4}$/, 'El código debe tener 4 dígitos'),
-  dispositivo: z.any().optional()
+  pin: z.string().regex(/^\d{4}$/, 'El código debe tener 4 dígitos')
 });
 
 const guestDocTypedLogDedupeCache = new BoundedTtlCache<boolean>(5000);
@@ -1288,6 +1373,7 @@ async function findTodayInstallationsByDocument(tipoDocumento: 'DNI' | 'CE' | 'R
       w.Zona AS zona,
       w.CodiSegui AS codisegui,
       w.CodiSeguiClien AS codiseguiclien,
+      w.CodiClien AS codiclien,
       w.Producto AS producto,
       w.TipoTraba AS tipo_trabajo,
       ts.Tipo AS tipo_servicio,
@@ -1367,6 +1453,15 @@ async function findTodayInstallationsByDocument(tipoDocumento: 'DNI' | 'CE' | 'R
   });
 }
 
+function resolveCodigoPedidoFromRow(op: any): string | null {
+  if (!op) return null;
+  const seguiClien = op.codiseguiclien ? String(op.codiseguiclien).trim() : '';
+  if (seguiClien) return seguiClien.slice(0, 100);
+  const codiClien = op.codiclien ? String(op.codiclien).trim() : '';
+  if (codiClien) return codiClien.slice(0, 100);
+  return null;
+}
+
 interface CachedGuestDocLookup {
   exists: boolean;
   telefonoMasked: string | null;
@@ -1374,6 +1469,7 @@ interface CachedGuestDocLookup {
     ordenId: number | string | null;
     token: string;
     codisegui: string | null;
+    codigoPedido: string | null;
     zona: string | null;
     producto: string | null;
     estado: string | null;
@@ -1392,7 +1488,7 @@ router.post('/invitado/verificar-documento', guestValidateLimiter, async (req, r
     });
   }
 
-  const { tipoDocumento, visitId, ruta } = parsed.data;
+  const { tipoDocumento, visitId, ruta, dispositivo } = parsed.data;
   const cleanDoc = parsed.data.documento.trim().replace(/[^0-9a-zA-Z]/g, '').toUpperCase();
 
   if (!isValidGuestDocFormat(tipoDocumento, cleanDoc)) {
@@ -1407,9 +1503,12 @@ router.post('/invitado/verificar-documento', guestValidateLimiter, async (req, r
   const ip_address = getClientIp(req);
   const userAgentHeader = String(req.headers['user-agent'] || '');
   const { navegador, sistema_operativo } = parseUserAgent(userAgentHeader);
+  const devMeta = extractGuestDeviceMetadata(dispositivo, req.headers);
+  const resolvedSistemaOperativo = devMeta.sistemaOperativo || sistema_operativo;
+  const resolvedIdSesion = devMeta.idSesion || visitId || null;
 
   const logTypedDocumentOnce = (lookup: CachedGuestDocLookup) => {
-    const dedupeKey = `${visitId || ip_address}_${tipoDocumento}_${cleanDoc}`;
+    const dedupeKey = `${resolvedIdSesion || ip_address}_${tipoDocumento}_${cleanDoc}`;
     if (guestDocTypedLogDedupeCache.get(dedupeKey)) {
       return;
     }
@@ -1420,19 +1519,26 @@ router.post('/invitado/verificar-documento', guestValidateLimiter, async (req, r
       ordenId: meta?.ordenId ?? null,
       token: meta?.token || visitId || `doc_${cleanDoc}`,
       codisegui: meta?.codisegui ?? null,
+      documento: cleanDoc,
+      codigo_pedido: meta?.codigoPedido ?? null,
       zona: meta?.zona ?? null,
       producto: meta?.producto ?? null,
       origen: 'invitado',
       evento: 'invitado_documento_tipificado',
       ip_address,
-      sistema_operativo,
+      sistema_operativo: resolvedSistemaOperativo,
+      id_dispositivo: devMeta.idDispositivo,
+      modelo: devMeta.modelo,
+      id_sesion: resolvedIdSesion,
       detalles: {
         tipo_documento: tipoDocumento,
         documento: cleanDoc,
+        codigo_pedido: meta?.codigoPedido ?? null,
         tiene_orden_activa: lookup.exists,
         orden_id: meta?.ordenId ?? null,
         estado_orden: meta?.estado ?? null,
         visit_id: visitId || null,
+        id_sesion: resolvedIdSesion,
         ruta: ruta || null,
         navegador
       }
@@ -1481,6 +1587,7 @@ router.post('/invitado/verificar-documento', guestValidateLimiter, async (req, r
             ordenId: firstOp.idoperacion ?? null,
             token: String(firstOp.token).trim(),
             codisegui: firstOp.codisegui || null,
+            codigoPedido: resolveCodigoPedidoFromRow(firstOp),
             zona: firstOp.zona || null,
             producto: firstOp.producto || null,
             estado: firstOp.Estado ? String(firstOp.Estado).trim() : null
@@ -1523,7 +1630,7 @@ router.post('/invitado/solicitar-codigo', guestResendLimiter, async (req, res) =
     });
   }
 
-  const { tipoDocumento, visitId, ruta } = parsed.data;
+  const { tipoDocumento, visitId, ruta, dispositivo } = parsed.data;
   const cleanDoc = parsed.data.documento.trim().replace(/[^0-9a-zA-Z]/g, '').toUpperCase();
 
   if (!isValidGuestDocFormat(tipoDocumento, cleanDoc)) {
@@ -1555,6 +1662,7 @@ router.post('/invitado/solicitar-codigo', guestResendLimiter, async (req, res) =
 
     const op = instalacionesHoy[0];
     const token = String(op.token).trim();
+    const codigoPedido = resolveCodigoPedidoFromRow(op);
     const rawPhone = String(op.telefono || '').replace(/\D/g, '');
     const last9 = rawPhone.length >= 9 ? rawPhone.slice(-9) : rawPhone;
     const telefonoDestino = last9.length === 9 ? `51${last9}` : (rawPhone || null);
@@ -1564,28 +1672,38 @@ router.post('/invitado/solicitar-codigo', guestResendLimiter, async (req, res) =
     const ip_address = getClientIp(req);
     const userAgentHeader = String(req.headers['user-agent'] || '');
     const { navegador, sistema_operativo } = parseUserAgent(userAgentHeader);
+    const devMeta = extractGuestDeviceMetadata(dispositivo, req.headers);
+    const resolvedSistemaOperativo = devMeta.sistemaOperativo || sistema_operativo;
+    const resolvedIdSesion = devMeta.idSesion || visitId || null;
 
     const logId = await insertTrackingLog({
       ordenId: op.idoperacion ?? null,
       token,
       codisegui: op.codisegui || null,
+      documento: cleanDoc,
+      codigo_pedido: codigoPedido,
       zona: op.zona || null,
       producto: op.producto || null,
       origen: 'invitado',
       evento: 'solicitar_reenvio_codigo_wsp',
       ip_address,
-      sistema_operativo,
+      sistema_operativo: resolvedSistemaOperativo,
+      id_dispositivo: devMeta.idDispositivo,
+      modelo: devMeta.modelo,
+      id_sesion: resolvedIdSesion,
       detalles: {
         origen: 'invitado_instalacion',
         accion: 'reenvio_codigo_seguimiento_wsp',
         tipo_documento: tipoDocumento,
         documento: cleanDoc,
+        codigo_pedido: codigoPedido,
         orden_id: op.idoperacion ?? null,
         telefono_destino: telefonoDestino,
         cliente_nombre: op.cliente_nombre ? String(op.cliente_nombre).trim() : null,
         estado_orden: op.Estado ? String(op.Estado).trim() : null,
         tiene_pin: Boolean(op.pin_token && String(op.pin_token).trim().length === 4),
         visit_id: visitId || null,
+        id_sesion: resolvedIdSesion,
         ruta: ruta || null,
         navegador
       }
@@ -1627,16 +1745,19 @@ router.post('/invitado/validar', guestValidateLimiter, async (req, res) => {
   const { navegador, sistema_operativo } = parseUserAgent(userAgentHeader);
   const devMeta = extractGuestDeviceMetadata(dispositivo, req.headers);
   const resolvedSistemaOperativo = devMeta.sistemaOperativo || sistema_operativo;
+  const resolvedIdSesion = devMeta.idSesion || visitId || null;
 
   if (!isValidGuestDocFormat(tipoDocumento, cleanDoc)) {
     insertTrackingLog({
       token: visitId || `doc_${cleanDoc || 'invalid'}`,
+      documento: cleanDoc || null,
       origen: 'invitado',
       evento: 'invitado_intento_login',
       ip_address: clientIp,
       sistema_operativo: resolvedSistemaOperativo,
       id_dispositivo: devMeta.idDispositivo,
       modelo: devMeta.modelo,
+      id_sesion: resolvedIdSesion,
       detalles: {
         tipo_documento: tipoDocumento,
         documento: cleanDoc,
@@ -1644,6 +1765,7 @@ router.post('/invitado/validar', guestValidateLimiter, async (req, res) => {
         codigo_error: 'DOCUMENT_NOT_FOUND',
         intento_nro: 1,
         visit_id: visitId || null,
+        id_sesion: resolvedIdSesion,
         ruta: ruta || null,
         navegador
       }
@@ -1661,12 +1783,14 @@ router.post('/invitado/validar', guestValidateLimiter, async (req, res) => {
   if (currentFailures >= MAX_GUEST_PIN_ATTEMPTS) {
     insertTrackingLog({
       token: visitId || `doc_${cleanDoc}`,
+      documento: cleanDoc,
       origen: 'invitado',
       evento: 'invitado_intento_login',
       ip_address: clientIp,
       sistema_operativo: resolvedSistemaOperativo,
       id_dispositivo: devMeta.idDispositivo,
       modelo: devMeta.modelo,
+      id_sesion: resolvedIdSesion,
       detalles: {
         tipo_documento: tipoDocumento,
         documento: cleanDoc,
@@ -1674,6 +1798,7 @@ router.post('/invitado/validar', guestValidateLimiter, async (req, res) => {
         codigo_error: 'PIN_LOCKED',
         intento_nro: currentFailures + 1,
         visit_id: visitId || null,
+        id_sesion: resolvedIdSesion,
         ruta: ruta || null,
         navegador
       }
@@ -1693,12 +1818,14 @@ router.post('/invitado/validar', guestValidateLimiter, async (req, res) => {
     if (instalacionesHoy.length === 0) {
       insertTrackingLog({
         token: visitId || `doc_${cleanDoc}`,
+        documento: cleanDoc,
         origen: 'invitado',
         evento: 'invitado_intento_login',
         ip_address: clientIp,
         sistema_operativo: resolvedSistemaOperativo,
         id_dispositivo: devMeta.idDispositivo,
         modelo: devMeta.modelo,
+        id_sesion: resolvedIdSesion,
         detalles: {
           tipo_documento: tipoDocumento,
           documento: cleanDoc,
@@ -1706,6 +1833,7 @@ router.post('/invitado/validar', guestValidateLimiter, async (req, res) => {
           codigo_error: 'DOCUMENT_NOT_FOUND',
           intento_nro: currentFailures + 1,
           visit_id: visitId || null,
+          id_sesion: resolvedIdSesion,
           ruta: ruta || null,
           navegador
         }
@@ -1728,11 +1856,14 @@ router.post('/invitado/validar', guestValidateLimiter, async (req, res) => {
       const nextFailureCount = currentFailures + 1;
       guestPinAttemptsCache.set(attemptKey, nextFailureCount, GUEST_LOCKOUT_TTL_MS);
       const topOp = instalacionesHoy[0];
+      const topCodigoPedido = resolveCodigoPedidoFromRow(topOp);
 
       insertTrackingLog({
         ordenId: topOp?.idoperacion ?? null,
         token: topOp?.token ? String(topOp.token).trim() : (visitId || `doc_${cleanDoc}`),
         codisegui: topOp?.codisegui || null,
+        documento: cleanDoc,
+        codigo_pedido: topCodigoPedido,
         zona: topOp?.zona || null,
         producto: topOp?.producto || null,
         origen: 'invitado',
@@ -1741,15 +1872,18 @@ router.post('/invitado/validar', guestValidateLimiter, async (req, res) => {
         sistema_operativo: resolvedSistemaOperativo,
         id_dispositivo: devMeta.idDispositivo,
         modelo: devMeta.modelo,
+        id_sesion: resolvedIdSesion,
         detalles: {
           tipo_documento: tipoDocumento,
           documento: cleanDoc,
+          codigo_pedido: topCodigoPedido,
           resultado: 'PIN_INCORRECTO',
           codigo_error: 'INVALID_PIN',
           intento_nro: nextFailureCount,
           orden_id: topOp?.idoperacion ?? null,
           estado_orden: topOp?.Estado ? String(topOp.Estado).trim() : null,
           visit_id: visitId || null,
+          id_sesion: resolvedIdSesion,
           ruta: ruta || null,
           navegador
         }
@@ -1763,11 +1897,14 @@ router.post('/invitado/validar', guestValidateLimiter, async (req, res) => {
     }
 
     guestPinAttemptsCache.delete(attemptKey);
+    const matchedCodigoPedido = resolveCodigoPedidoFromRow(matched);
 
     insertTrackingLog({
       ordenId: matched.idoperacion ?? null,
       token: String(matched.token).trim(),
       codisegui: matched.codisegui || null,
+      documento: cleanDoc,
+      codigo_pedido: matchedCodigoPedido,
       zona: matched.zona || null,
       producto: matched.producto || null,
       origen: 'invitado',
@@ -1776,15 +1913,18 @@ router.post('/invitado/validar', guestValidateLimiter, async (req, res) => {
       sistema_operativo: resolvedSistemaOperativo,
       id_dispositivo: devMeta.idDispositivo,
       modelo: devMeta.modelo,
+      id_sesion: resolvedIdSesion,
       detalles: {
         tipo_documento: tipoDocumento,
         documento: cleanDoc,
+        codigo_pedido: matchedCodigoPedido,
         resultado: 'EXITOSO',
         codigo_error: null,
         intento_nro: currentFailures + 1,
         orden_id: matched.idoperacion ?? null,
         estado_orden: matched.Estado ? String(matched.Estado).trim() : null,
         visit_id: visitId || null,
+        id_sesion: resolvedIdSesion,
         ruta: ruta || null,
         navegador
       }

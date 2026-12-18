@@ -164,7 +164,7 @@ const Seguimiento = ({ customToken, renderServiceSelector }: SeguimientoProps = 
          duracion_segundos: durationSeconds,
          visit_id: getTrackingVisitId()
        },
-       ...(isGuestValidatedToken(token) ? { dispositivo: getTrackingDeviceMetadata() } : {})
+       dispositivo: getTrackingDeviceMetadata()
      });
 
      // El uso de fetch con keepalive es el estándar moderno y 100% confiable

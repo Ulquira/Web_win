@@ -13,7 +13,8 @@ import {
   safeTimingEqual,
   shouldExposePinToClient,
   isPrefixedTicketCode,
-  buildGuestAppLinkPayload
+  buildGuestAppLinkPayload,
+  appendDeviceQueryParams
 } from '../server/shared/orderHelpers.ts';
 import { BoundedTtlCache } from '../server/shared/ttlCache.ts';
 import rateLimit from 'express-rate-limit';
@@ -579,14 +580,12 @@ app.post(
   handleFollowMiwinInvitadoLink
 );
 
-// Endpoint FollowMiWIN: Consulta por documento para integraciones de otras áreas
-app.get(
-  ['/api/followmiwin/:documento', '/api/v1/followmiwin/:documento', '/api/followmiwin'],
-  followmiwinLimiter,
-  ipWhitelistMiddleware,
-  authFollowMiwin,
-  async (req, res) => {
-  const paramDoc = req.params.documento || (req.query.documento as string);
+// Endpoint FollowMiWIN: Consulta por documento para integraciones de otras áreas (acepta GET y POST con metadatos de sesión/dispositivo)
+const handleFollowMiwinByDocumento: express.RequestHandler = async (req, res) => {
+  const paramDoc =
+    req.params.documento ||
+    (req.query.documento as string) ||
+    (req.body && typeof req.body === 'object' ? req.body.documento : undefined);
   const rawDoc = String(paramDoc || '').trim();
   const cleanDoc = rawDoc.replace(/[^0-9a-zA-Z]/g, '');
 
@@ -643,10 +642,19 @@ app.get(
 
     const ultimoRegistro = listAll[0] || null;
 
+    const bodyObj =
+      req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : {};
+    const mergedDeviceSource = { ...(req.query as Record<string, any>), ...bodyObj };
+    const baseMiwinLink = `${PUBLIC_APP_URL}/miwin/v/${createOpaqueToken(cleanDoc)}`;
+
     return res.json({
       success: true,
       documento: cleanDoc,
-      link: `${PUBLIC_APP_URL}/miwin/v/${createOpaqueToken(cleanDoc)}`,
+      link: appendDeviceQueryParams(
+        baseMiwinLink,
+        mergedDeviceSource,
+        req.headers as Record<string, any>
+      ),
       ordenes_abiertas: casesSet.size,
       ultimo_estado: ultimoRegistro ? ultimoRegistro.estado : null,
       total_registros_encontrados: listAll.length
@@ -658,7 +666,23 @@ app.get(
       message: 'Error interno consultando followmiwin'
     });
   }
-});
+};
+
+app.get(
+  ['/api/followmiwin/:documento', '/api/v1/followmiwin/:documento', '/api/followmiwin'],
+  followmiwinLimiter,
+  ipWhitelistMiddleware,
+  authFollowMiwin,
+  handleFollowMiwinByDocumento
+);
+
+app.post(
+  ['/api/followmiwin/:documento', '/api/v1/followmiwin/:documento', '/api/followmiwin'],
+  followmiwinLimiter,
+  ipWhitelistMiddleware,
+  authFollowMiwin,
+  handleFollowMiwinByDocumento
+);
 
 // Endpoint para guardar Encuestas (Oculto al mundo exterior directo sin llave)
 app.post('/api/encuesta', verificarTercero, async (req, res) => {

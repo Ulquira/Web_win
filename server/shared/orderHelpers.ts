@@ -31,6 +31,7 @@ export interface GuestDeviceMetadata {
   idDispositivo: string | null;
   sistemaOperativo: string | null;
   modelo: string | null;
+  idSesion: string | null;
 }
 
 function sanitizeDeviceText(raw: unknown, maxLen: number): string | null {
@@ -68,7 +69,41 @@ export function extractGuestDeviceMetadata(
       120
     ) || null;
 
-  return { idDispositivo, sistemaOperativo, modelo };
+  const idSesion =
+    sanitizeDeviceText(
+      src.idSesion ??
+        src.id_sesion ??
+        src.sessionId ??
+        src.session_id ??
+        hdr['x-session-id'],
+      120
+    ) || null;
+
+  return { idDispositivo, sistemaOperativo, modelo, idSesion };
+}
+
+export function appendDeviceQueryParams(
+  targetUrl: string,
+  deviceSource?: Record<string, any> | null,
+  deviceHeaders?: Record<string, any> | null
+): string {
+  if (
+    (!deviceSource || typeof deviceSource !== 'object') &&
+    (!deviceHeaders || typeof deviceHeaders !== 'object')
+  ) {
+    return targetUrl;
+  }
+
+  const device = extractGuestDeviceMetadata(deviceSource, deviceHeaders);
+  const params = new URLSearchParams();
+  if (device.idDispositivo) params.set('id_dispositivo', device.idDispositivo);
+  if (device.sistemaOperativo) params.set('so', device.sistemaOperativo);
+  if (device.modelo) params.set('modelo', device.modelo);
+  if (device.idSesion) params.set('id_sesion', device.idSesion);
+
+  const qs = params.toString();
+  if (!qs) return targetUrl;
+  return `${targetUrl}${targetUrl.includes('?') ? '&' : '?'}${qs}`;
 }
 
 export function buildGuestAppLinkPayload(
@@ -85,24 +120,9 @@ export function buildGuestAppLinkPayload(
   const normalizedPath = rawPath.startsWith('/') ? rawPath : `/${rawPath}`;
   const enabled = String(enabledFlag ?? 'true').trim().toLowerCase() !== 'false';
 
-  let fullLink: string | null = null;
-  if (enabled) {
-    fullLink = `${baseUrl}${normalizedPath}`;
-    if (
-      (deviceSource && typeof deviceSource === 'object') ||
-      (deviceHeaders && typeof deviceHeaders === 'object')
-    ) {
-      const device = extractGuestDeviceMetadata(deviceSource, deviceHeaders);
-      const params = new URLSearchParams();
-      if (device.idDispositivo) params.set('id_dispositivo', device.idDispositivo);
-      if (device.sistemaOperativo) params.set('so', device.sistemaOperativo);
-      if (device.modelo) params.set('modelo', device.modelo);
-      const qs = params.toString();
-      if (qs) {
-        fullLink = `${fullLink}${fullLink.includes('?') ? '&' : '?'}${qs}`;
-      }
-    }
-  }
+  const fullLink = enabled
+    ? appendDeviceQueryParams(`${baseUrl}${normalizedPath}`, deviceSource, deviceHeaders)
+    : null;
 
   return {
     success: true,
