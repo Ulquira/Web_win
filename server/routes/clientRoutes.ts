@@ -581,14 +581,6 @@ router.post('/log', writeLimiter, async (req, res) => {
         ? detalles.documento.trim()
         : null;
     const resolvedDocumento = meta.documento || decodedMiwinDoc || fallbackDetallesDoc || null;
-    const fallbackVisitSession =
-      detalles && typeof detalles === 'object' && typeof detalles.visit_id === 'string'
-        ? detalles.visit_id.trim()
-        : null;
-    const resolvedIdSesion =
-      devMeta.idSesion ||
-      fallbackVisitSession ||
-      (token.startsWith('visit_') ? token : null);
 
     // Verificar si es la primera visita absoluta de este token a la web
     if (evento === 'ver_seguimiento_instalacion' && meta.exists) {
@@ -612,7 +604,7 @@ router.post('/log', writeLimiter, async (req, res) => {
           sistema_operativo: resolvedSistemaOperativo,
           id_dispositivo: devMeta.idDispositivo,
           modelo: devMeta.modelo,
-          id_sesion: resolvedIdSesion,
+          id_sesion: devMeta.idSesion,
           limaTime
         });
       }
@@ -633,7 +625,7 @@ router.post('/log', writeLimiter, async (req, res) => {
       sistema_operativo: resolvedSistemaOperativo,
       id_dispositivo: devMeta.idDispositivo,
       modelo: devMeta.modelo,
-      id_sesion: resolvedIdSesion,
+      id_sesion: devMeta.idSesion,
       limaTime
     });
 
@@ -1505,10 +1497,9 @@ router.post('/invitado/verificar-documento', guestValidateLimiter, async (req, r
   const { navegador, sistema_operativo } = parseUserAgent(userAgentHeader);
   const devMeta = extractGuestDeviceMetadata(dispositivo, req.headers);
   const resolvedSistemaOperativo = devMeta.sistemaOperativo || sistema_operativo;
-  const resolvedIdSesion = devMeta.idSesion || visitId || null;
 
   const logTypedDocumentOnce = (lookup: CachedGuestDocLookup) => {
-    const dedupeKey = `${resolvedIdSesion || ip_address}_${tipoDocumento}_${cleanDoc}`;
+    const dedupeKey = `${devMeta.idSesion || visitId || ip_address}_${tipoDocumento}_${cleanDoc}`;
     if (guestDocTypedLogDedupeCache.get(dedupeKey)) {
       return;
     }
@@ -1529,7 +1520,7 @@ router.post('/invitado/verificar-documento', guestValidateLimiter, async (req, r
       sistema_operativo: resolvedSistemaOperativo,
       id_dispositivo: devMeta.idDispositivo,
       modelo: devMeta.modelo,
-      id_sesion: resolvedIdSesion,
+      id_sesion: devMeta.idSesion,
       detalles: {
         tipo_documento: tipoDocumento,
         documento: cleanDoc,
@@ -1538,7 +1529,6 @@ router.post('/invitado/verificar-documento', guestValidateLimiter, async (req, r
         orden_id: meta?.ordenId ?? null,
         estado_orden: meta?.estado ?? null,
         visit_id: visitId || null,
-        id_sesion: resolvedIdSesion,
         ruta: ruta || null,
         navegador
       }
@@ -1674,7 +1664,6 @@ router.post('/invitado/solicitar-codigo', guestResendLimiter, async (req, res) =
     const { navegador, sistema_operativo } = parseUserAgent(userAgentHeader);
     const devMeta = extractGuestDeviceMetadata(dispositivo, req.headers);
     const resolvedSistemaOperativo = devMeta.sistemaOperativo || sistema_operativo;
-    const resolvedIdSesion = devMeta.idSesion || visitId || null;
 
     const logId = await insertTrackingLog({
       ordenId: op.idoperacion ?? null,
@@ -1690,7 +1679,7 @@ router.post('/invitado/solicitar-codigo', guestResendLimiter, async (req, res) =
       sistema_operativo: resolvedSistemaOperativo,
       id_dispositivo: devMeta.idDispositivo,
       modelo: devMeta.modelo,
-      id_sesion: resolvedIdSesion,
+      id_sesion: devMeta.idSesion,
       detalles: {
         origen: 'invitado_instalacion',
         accion: 'reenvio_codigo_seguimiento_wsp',
@@ -1703,7 +1692,6 @@ router.post('/invitado/solicitar-codigo', guestResendLimiter, async (req, res) =
         estado_orden: op.Estado ? String(op.Estado).trim() : null,
         tiene_pin: Boolean(op.pin_token && String(op.pin_token).trim().length === 4),
         visit_id: visitId || null,
-        id_sesion: resolvedIdSesion,
         ruta: ruta || null,
         navegador
       }
@@ -1745,7 +1733,6 @@ router.post('/invitado/validar', guestValidateLimiter, async (req, res) => {
   const { navegador, sistema_operativo } = parseUserAgent(userAgentHeader);
   const devMeta = extractGuestDeviceMetadata(dispositivo, req.headers);
   const resolvedSistemaOperativo = devMeta.sistemaOperativo || sistema_operativo;
-  const resolvedIdSesion = devMeta.idSesion || visitId || null;
 
   if (!isValidGuestDocFormat(tipoDocumento, cleanDoc)) {
     insertTrackingLog({
@@ -1757,7 +1744,7 @@ router.post('/invitado/validar', guestValidateLimiter, async (req, res) => {
       sistema_operativo: resolvedSistemaOperativo,
       id_dispositivo: devMeta.idDispositivo,
       modelo: devMeta.modelo,
-      id_sesion: resolvedIdSesion,
+      id_sesion: devMeta.idSesion,
       detalles: {
         tipo_documento: tipoDocumento,
         documento: cleanDoc,
@@ -1765,7 +1752,6 @@ router.post('/invitado/validar', guestValidateLimiter, async (req, res) => {
         codigo_error: 'DOCUMENT_NOT_FOUND',
         intento_nro: 1,
         visit_id: visitId || null,
-        id_sesion: resolvedIdSesion,
         ruta: ruta || null,
         navegador
       }
@@ -1790,7 +1776,7 @@ router.post('/invitado/validar', guestValidateLimiter, async (req, res) => {
       sistema_operativo: resolvedSistemaOperativo,
       id_dispositivo: devMeta.idDispositivo,
       modelo: devMeta.modelo,
-      id_sesion: resolvedIdSesion,
+      id_sesion: devMeta.idSesion,
       detalles: {
         tipo_documento: tipoDocumento,
         documento: cleanDoc,
@@ -1798,7 +1784,6 @@ router.post('/invitado/validar', guestValidateLimiter, async (req, res) => {
         codigo_error: 'PIN_LOCKED',
         intento_nro: currentFailures + 1,
         visit_id: visitId || null,
-        id_sesion: resolvedIdSesion,
         ruta: ruta || null,
         navegador
       }
@@ -1825,7 +1810,7 @@ router.post('/invitado/validar', guestValidateLimiter, async (req, res) => {
         sistema_operativo: resolvedSistemaOperativo,
         id_dispositivo: devMeta.idDispositivo,
         modelo: devMeta.modelo,
-        id_sesion: resolvedIdSesion,
+        id_sesion: devMeta.idSesion,
         detalles: {
           tipo_documento: tipoDocumento,
           documento: cleanDoc,
@@ -1833,7 +1818,6 @@ router.post('/invitado/validar', guestValidateLimiter, async (req, res) => {
           codigo_error: 'DOCUMENT_NOT_FOUND',
           intento_nro: currentFailures + 1,
           visit_id: visitId || null,
-          id_sesion: resolvedIdSesion,
           ruta: ruta || null,
           navegador
         }
@@ -1872,7 +1856,7 @@ router.post('/invitado/validar', guestValidateLimiter, async (req, res) => {
         sistema_operativo: resolvedSistemaOperativo,
         id_dispositivo: devMeta.idDispositivo,
         modelo: devMeta.modelo,
-        id_sesion: resolvedIdSesion,
+        id_sesion: devMeta.idSesion,
         detalles: {
           tipo_documento: tipoDocumento,
           documento: cleanDoc,
@@ -1883,7 +1867,6 @@ router.post('/invitado/validar', guestValidateLimiter, async (req, res) => {
           orden_id: topOp?.idoperacion ?? null,
           estado_orden: topOp?.Estado ? String(topOp.Estado).trim() : null,
           visit_id: visitId || null,
-          id_sesion: resolvedIdSesion,
           ruta: ruta || null,
           navegador
         }
@@ -1913,7 +1896,7 @@ router.post('/invitado/validar', guestValidateLimiter, async (req, res) => {
       sistema_operativo: resolvedSistemaOperativo,
       id_dispositivo: devMeta.idDispositivo,
       modelo: devMeta.modelo,
-      id_sesion: resolvedIdSesion,
+      id_sesion: devMeta.idSesion,
       detalles: {
         tipo_documento: tipoDocumento,
         documento: cleanDoc,
@@ -1924,7 +1907,6 @@ router.post('/invitado/validar', guestValidateLimiter, async (req, res) => {
         orden_id: matched.idoperacion ?? null,
         estado_orden: matched.Estado ? String(matched.Estado).trim() : null,
         visit_id: visitId || null,
-        id_sesion: resolvedIdSesion,
         ruta: ruta || null,
         navegador
       }

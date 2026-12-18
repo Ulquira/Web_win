@@ -146,12 +146,11 @@ export function captureDeviceMetadataFromEnvironment(): TrackingDeviceMetadata {
 }
 
 export function getTrackingDeviceMetadata(): TrackingDeviceMetadata {
-  const appSessionId = cleanDeviceValue(safeSessionGet(SESSION_ID_STORAGE_KEY), 120);
   return {
     idDispositivo: cleanDeviceValue(safeSessionGet(DEVICE_ID_STORAGE_KEY), 120),
     sistemaOperativo: cleanDeviceValue(safeSessionGet(DEVICE_OS_STORAGE_KEY), 100),
     modelo: cleanDeviceValue(safeSessionGet(DEVICE_MODEL_STORAGE_KEY), 120),
-    idSesion: appSessionId || getTrackingVisitId()
+    idSesion: cleanDeviceValue(safeSessionGet(SESSION_ID_STORAGE_KEY), 120)
   };
 }
 
@@ -227,7 +226,6 @@ export function registerLinkOpen(options: {
       dispositivo: deviceMeta,
       detalles: {
         visit_id: visitId,
-        id_sesion: deviceMeta.idSesion,
         ruta
       }
     })
